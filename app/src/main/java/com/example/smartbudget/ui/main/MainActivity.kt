@@ -62,7 +62,27 @@ class MainActivity : ComponentActivity() {
             if (it) scope.launch { refreshBudget() }
         }
         var manual by rememberSaveable { mutableStateOf(false) }
+        var editing by rememberSaveable { mutableStateOf<String?>(null) }
+        var deleting by rememberSaveable { mutableStateOf<String?>(null) }
         if (manual) ManualEntry { manual = false }
+        transactions.firstOrNull { it.uuid == editing }?.let { tx ->
+            ManualEntry(tx) { editing = null }
+        }
+        transactions.firstOrNull { it.uuid == deleting }?.let { tx ->
+            AlertDialog(onDismissRequest={ deleting=null },title={ Text("Удалить операцию?") },
+                text={ Text("%.2f ₽ · %s\n".format(tx.amount,tx.merchant ?: tx.category ?: "Без описания") +
+                    if (settings.contains("sheet")) "Операция и товары чека будут удалены с телефона и из подключённой таблицы при синхронизации."
+                    else "Таблица не подключена. Удаление затронет только этот телефон.") },
+                confirmButton={ TextButton(onClick={
+                    deleting=null
+                    scope.launch {
+                        db.transactionDao().queueDeletion(tx.uuid)
+                        if (!settings.contains("sheet")) db.transactionDao().finishDeletion(tx.uuid)
+                        refreshBudget()
+                    }
+                }) { Text("Удалить",color=MaterialTheme.colorScheme.error) } },
+                dismissButton={ TextButton(onClick={ deleting=null }) { Text("Отмена") } })
+        }
         BackHandler(enabled = config) { config = false }
         if (config) {
             Column(Modifier.fillMaxSize().systemBarsPadding().imePadding().verticalScroll(rememberScrollState()).padding(16.dp),verticalArrangement=Arrangement.spacedBy(12.dp)) {
@@ -108,6 +128,10 @@ class MainActivity : ComponentActivity() {
                         Text(android.text.format.DateFormat.format("dd.MM.yyyy HH:mm", Date(tx.timestamp)).toString() +
                             if (tx.status == TransactionStatus.SYNCED) " · В таблице" else " · На телефоне")
                         tx.category?.let { Text(it) }
+                        Row {
+                            TextButton(onClick={ editing=tx.uuid }) { Text("Изменить") }
+                            TextButton(onClick={ deleting=tx.uuid }) { Text("Удалить",color=MaterialTheme.colorScheme.error) }
+                        }
                         if (expanded) lines.forEach { line ->
                             Text(line.name)
                             Text("${line.quantity} × %.2f ₽   ·   %.2f ₽".format(line.price,line.totalSum),style=MaterialTheme.typography.bodySmall)

@@ -1,6 +1,8 @@
 package com.example.smartbudget.worker
 
 import android.content.Context
+import androidx.room.withTransaction
+import com.example.smartbudget.domain.model.TransactionStatus
 import android.net.Uri
 import androidx.work.*
 import com.example.smartbudget.service.*
@@ -48,9 +50,9 @@ fun request(url: String, token: String, body: JSONObject? = null): JSONObject {
 }
 
 class Sheets(val id: String, val token: String) {
-    val base = "https://sheets.googleapis.com/v4/spreadsheets/$id/values/"
+    val base = "https://sheets.googleapis.com/v4/spreadsheets/$id/values"
     fun read(range: String): List<JSONArray> {
-        val rows = request(base + Uri.encode(range), token).optJSONArray("values") ?: return emptyList()
+        val rows = request(base + "/" + Uri.encode(range), token).optJSONArray("values") ?: return emptyList()
         return List(rows.length()) { rows.getJSONArray(it) }
     }
     private val sheetIds by lazy {
@@ -82,6 +84,22 @@ class Sheets(val id: String, val token: String) {
         request("https://sheets.googleapis.com/v4/spreadsheets/$id:batchUpdate",token,
             JSONObject().put("requests",requests))
     }
+    fun replace(row: Int, income: Boolean, values: JSONArray) {
+        val fields = JSONArray()
+        val offset = if (income) 5 else 0
+        repeat(4) { fields.put(values.get(offset+it)) }
+        val data = JSONObject().put("range",operationRange(row,income))
+            .put("values",JSONArray().put(fields))
+        request(base + ":batchUpdate",token,JSONObject().put("valueInputOption","RAW").put("data",JSONArray().put(data)))
+    }
+
+    fun clearOperation(id: String, income: Boolean) {
+        val rows = read("'Транзакции'!O:O")
+        val positions = read("'Позиции'!A:A")
+        val ranges = deletionRanges(id,income,rows,positions)
+        if (ranges.isNotEmpty()) request(base + ":batchClear", token, JSONObject().put("ranges",JSONArray(ranges)))
+    }
+
     fun pick(row: Int, name: String, income: Boolean) {
         val col = if (income) "J" else "E"
         val data = JSONObject().put("range", "'Транзакции'!$col$row").put("values", JSONArray().put(JSONArray().put(name)))
@@ -121,18 +139,31 @@ class SheetsSyncWorker(val ctx: Context, params: WorkerParameters) : CoroutineWo
             for (tx in pending) {
                 if (prefs.getString("sheet", null) != id) break
                 val income = tx.sources == com.example.smartbudget.ui.main.MANUAL_INCOME
+                if (tx.status == TransactionStatus.DELETE_PENDING) {
+                    sheets.clearOperation(tx.uuid,income)
+                    dao.finishDeletion(tx.uuid)
+                    continue
+                }
                 val label = tx.category?.let { (if (income) incomeAliases else aliases)[it.lowercase()] ?: it }
                 if (label != null && label !in (if (income) gains else names)) {
-                    dao.updateStatus(tx.uuid, com.example.smartbudget.domain.model.TransactionStatus.SYNC_ERROR)
+                    ctx.db.withTransaction {
+                        if (tx.status != TransactionStatus.EDIT_PENDING && dao.lookup(tx.uuid) == tx)
+                            dao.updateStatus(tx.uuid, TransactionStatus.SYNC_ERROR)
+                    }
                     invalid++
                     continue
                 }
-                val index = rows.indexOfFirst { it.optString(13) == tx.uuid }
+                val current = if (tx.status == TransactionStatus.EDIT_PENDING)
+                    sheets.read("'Транзакции'!B:O") else rows
+                val index = current.indexOfFirst { it.optString(13) == tx.uuid }
+                val date = Instant.ofEpochMilli(tx.timestamp).atZone(ZoneId.systemDefault())
+                    .format(DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss"))
+                val row = syncRow(income,date,tx.amount,tx.merchant.orEmpty(),label.orEmpty(),tx.uuid)
                 if (index < 0) {
-                    val date = Instant.ofEpochMilli(tx.timestamp).atZone(ZoneId.systemDefault())
-                        .format(DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss"))
-                    val row = syncRow(income,date,tx.amount,tx.merchant.orEmpty(),label.orEmpty(),tx.uuid)
                     sheets.append("Транзакции", listOf(row))
+                } else if (tx.status == TransactionStatus.EDIT_PENDING) {
+                    require(current.count { it.optString(13) == tx.uuid } == 1)
+                    sheets.replace(index+1,income,row)
                 } else if (label != null && rows[index].optString(if (income) 8 else 3).isBlank()) {
                     sheets.pick(index + 1, label,income)
                 }
@@ -143,7 +174,9 @@ class SheetsSyncWorker(val ctx: Context, params: WorkerParameters) : CoroutineWo
                         JSONArray().put(tx.uuid).put(it.name).put(it.quantity).put(it.price).put(it.totalSum)
                     })
                 }
-                dao.confirm(tx.uuid, tx.category, items.size)
+                ctx.db.withTransaction {
+                    if (dao.lookup(tx.uuid) == tx) dao.confirm(tx.uuid, tx.category, items.size)
+                }
             }
             prefs.edit().putString("state", if (invalid > 0) "Проверьте категории: $invalid" else "Синхронизировано · " + LocalTime.now().withNano(0)).apply()
             Result.success()
@@ -161,4 +194,23 @@ fun syncRow(income: Boolean, date: String, amount: Double, description: String, 
     val row = JSONArray().put(if (income) 5 else 0,date)
     row.put(amount).put(description).put(category)
     return row.put(13,id)
+}
+fun operationRange(row: Int, income: Boolean): String {
+    require(row >= 5)
+    return if (income) "'Транзакции'!G$row:J$row" else "'Транзакции'!B$row:E$row"
+}
+
+fun deletionRanges(id: String, income: Boolean, rows: List<JSONArray>, positions: List<JSONArray>): List<String> {
+    require(id.isNotBlank())
+    val matches = rows.indices.filter { rows[it].optString(0) == id }
+    require(matches.size <= 1)
+    return buildList {
+        for (i in matches) {
+            add(operationRange(i+1,income))
+            add("'Транзакции'!O${i+1}")
+        }
+        positions.forEachIndexed { i, line ->
+            if (i > 0 && line.optString(0) == id) add("'Позиции'!A${i+1}:E${i+1}")
+        }
+    }
 }
