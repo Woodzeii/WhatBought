@@ -130,6 +130,7 @@ class MainActivity : ComponentActivity() {
     private fun Config() {
         var sheet by rememberSaveable { mutableStateOf("") }
         var range by rememberSaveable { mutableStateOf("B28:B44") }
+        var upgrading by rememberSaveable { mutableStateOf(false) }
         var create by rememberSaveable { mutableStateOf(false) }
         var existing by rememberSaveable { mutableStateOf(false) }
         var connected by remember { mutableStateOf(settings.getString("sheet",null)) }
@@ -150,7 +151,7 @@ class MainActivity : ComponentActivity() {
             scope.launch {
                 try {
                     kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                        connectBudget(token,create,sheet,range)
+                        if (upgrading) upgradeTemplate(token) else connectBudget(token,create,sheet,range)
                     }
                     connected = settings.getString("sheet",null)
                     note = "Таблица подключена"
@@ -171,7 +172,8 @@ class MainActivity : ComponentActivity() {
                 client.getAuthorizationResultFromIntent(it.data).accessToken
             }.getOrNull() else null)
         }
-        fun authorize(newBook: Boolean) {
+        fun authorize(newBook: Boolean, upgrade: Boolean = false) {
+            upgrading = upgrade
             if (!newBook && runCatching { sheetId(sheet) }.isFailure) {
                 note = "Вставьте ссылку Google Таблиц или ID"
                 return
@@ -192,8 +194,15 @@ class MainActivity : ComponentActivity() {
             Button(onClick = {
                 startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse("https://docs.google.com/spreadsheets/d/$connected/edit")))
             }) { Text("Открыть таблицу") }
+            if (settings.getBoolean("created",false) && !settings.getBoolean("registry",false)) {
+                Text("Обновление создаст копию на Диске и переключит отправку в неё. Переносим значения операций, позиций, плана и категорий. Свои формулы и дополнительные листы останутся в оригинале.")
+                Button(enabled = !busy,onClick = { authorize(true,true) }) { Text("Обновить шаблон в копии") }
+            } else if (settings.getBoolean("registry",false)) {
+                Text("Для переименования измените название в той же строке Сводки и запустите синхронизацию. Для другой категории используйте отдельную строку.")
+            }
             TextButton(onClick = {
-                settings.edit().remove("sheet").remove("categories").remove("state").remove("created").apply()
+                if (busy) return@TextButton
+                settings.edit().remove("registry").remove("sheet").remove("categories").remove("state").remove("created").apply()
                 connected = null
                 note = "Отправка остановлена. Таблица осталась на Диске"
             }) { Text("Отключить таблицу") }

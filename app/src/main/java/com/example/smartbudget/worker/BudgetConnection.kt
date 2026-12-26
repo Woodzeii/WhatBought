@@ -18,7 +18,7 @@ fun sheetId(input: String): String {
     return id
 }
 
-private fun Context.uploadTemplate(token: String): String {
+internal fun Context.uploadTemplate(token: String): String {
     val boundary = UUID.randomUUID().toString()
     val endpoint = "https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id"
     val conn = URL(endpoint).openConnection() as HttpsURLConnection
@@ -49,6 +49,8 @@ fun Context.connectBudget(token: String, create: Boolean, link: String, range: S
     val book = Sheets(id, token)
     val categories = if (create) "B28:B44" else range
     require(Regex("([A-Z]{1,3})[1-9][0-9]*:\\1[0-9]*").matches(categories)) { "Нужен один столбец, например B28:B44" }
+    val registry = categories == "B28:B44" && book.hasRegistry()
+    if (create && registry) book.ensureGrid()
     val names = book.read("'Сводка'!$categories").map { it.optString(0).trim() }.filter { it.isNotEmpty() }
     require(names.isNotEmpty() && names.distinct().size == names.size) { "Проверьте категории на листе Сводка" }
     val header = book.read("'Транзакции'!B4:O4").firstOrNull()
@@ -66,7 +68,7 @@ fun Context.connectBudget(token: String, create: Boolean, link: String, range: S
         val data = JSONObject().put("range","'Сводка'!J3:J4").put("values",values)
         request(book.base + ":batchUpdate",token,JSONObject().put("valueInputOption","RAW").put("data",JSONArray().put(data)))
     }
-    settings.edit().putString("sheet",id).putBoolean("created",create).putString("range",categories)
+    settings.edit().putBoolean("registry",registry).putString("sheet",id).putBoolean("created",create).putString("range",categories)
         .putString("categories",names.joinToString("\n")).remove("pendingTemplate")
         .putString("state","Таблица подключена · ожидание синхронизации").commit()
     schedule(this)

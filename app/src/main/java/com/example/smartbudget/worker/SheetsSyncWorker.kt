@@ -59,6 +59,7 @@ class Sheets(val id: String, val token: String) {
         List(tabs.length()) { tabs.getJSONObject(it).getJSONObject("properties") }
             .associate { it.getString("title") to it.getInt("sheetId") }
     }
+    fun hasRegistry() = sheetIds.containsKey("Категории") && read("'Категории'!A1").firstOrNull()?.optString(0) == "Название расхода"
     fun append(tab: String, rows: List<JSONArray>) {
         val data = JSONArray()
         for (row in rows) {
@@ -87,7 +88,7 @@ class Sheets(val id: String, val token: String) {
     }
 }
 
-private val syncLock = kotlinx.coroutines.sync.Mutex()
+internal val syncLock = kotlinx.coroutines.sync.Mutex()
 class SheetsSyncWorker(val ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, params) {
     override suspend fun doWork(): Result = withContext(Dispatchers.IO) {
         syncLock.lock()
@@ -98,8 +99,10 @@ class SheetsSyncWorker(val ctx: Context, params: WorkerParameters) : CoroutineWo
             val id = prefs.getString("sheet", null) ?: return@withContext Result.success()
             val auth = Identity.getAuthorizationClient(ctx).authorize(googleRequest(prefs.getBoolean("created",false))).await()
             val sheets = Sheets(id, auth.accessToken ?: error("OAuth"))
-            val names = sheets.read("'Сводка'!" + prefs.getString("range","B28:B44"))
-                .map { it.optString(0).trim() }.filter { it.isNotEmpty() }.distinct()
+            val slots = sheets.read("'Сводка'!" + prefs.getString("range","B28:B44"))
+                .map { it.optString(0).trim() }
+            val names = slots.filter { it.isNotEmpty() }.distinct()
+            val aliases = if (prefs.getBoolean("registry",false)) sheets.rememberLabels(slots) else emptyMap()
             require(names.isNotEmpty())
             if (prefs.getString("sheet", null) != id) return@withContext Result.success()
             if (names != ctx.categories()) {
@@ -112,7 +115,8 @@ class SheetsSyncWorker(val ctx: Context, params: WorkerParameters) : CoroutineWo
             var invalid = 0
             for (tx in pending) {
                 if (prefs.getString("sheet", null) != id) break
-                if (tx.category != null && tx.category !in names) {
+                val label = tx.category?.let { aliases[it.lowercase()] ?: it }
+                if (label != null && label !in names) {
                     dao.updateStatus(tx.uuid, com.example.smartbudget.domain.model.TransactionStatus.SYNC_ERROR)
                     invalid++
                     continue
@@ -121,11 +125,11 @@ class SheetsSyncWorker(val ctx: Context, params: WorkerParameters) : CoroutineWo
                 if (index < 0) {
                     val date = Instant.ofEpochMilli(tx.timestamp).atZone(ZoneId.systemDefault())
                         .format(DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss"))
-                    val row = JSONArray().put(date).put(tx.amount).put(tx.merchant.orEmpty()).put(tx.category.orEmpty())
+                    val row = JSONArray().put(date).put(tx.amount).put(tx.merchant.orEmpty()).put(label.orEmpty())
                     row.put(13, tx.uuid)
                     sheets.append("Транзакции", listOf(row))
-                } else if (tx.category != null && rows[index].optString(3).isBlank()) {
-                    sheets.pick(index + 1, tx.category)
+                } else if (label != null && rows[index].optString(3).isBlank()) {
+                    sheets.pick(index + 1, label)
                 }
                 if (prefs.getString("sheet", null) != id) break
                 val items = ctx.db.receiptItemDao().getForTransaction(tx.uuid)
@@ -141,7 +145,7 @@ class SheetsSyncWorker(val ctx: Context, params: WorkerParameters) : CoroutineWo
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            val reason = if (e is IOException && e.message?.startsWith("HTTP ") == true) e.message else "проверьте сеть, доступ и диапазон"
+            val reason = if (e is IllegalArgumentException && e.message?.startsWith("Название") == true) e.message else if (e is IOException && e.message?.startsWith("HTTP ") == true) e.message else "проверьте сеть, доступ и диапазон"
             ctx.settings.edit().putString("state", "Ошибка Sheets · $reason").apply()
             if (e is IOException && runAttemptCount < 4) Result.retry() else Result.success()
         } finally { syncLock.unlock() }

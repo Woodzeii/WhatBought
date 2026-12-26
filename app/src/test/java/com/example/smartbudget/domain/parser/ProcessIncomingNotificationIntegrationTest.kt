@@ -74,6 +74,26 @@ class ProcessIncomingNotificationIntegrationTest {
         }
     }
 
+    @Test
+    fun renamedCategoryKeepsSlotAndCannotBeReusedElsewhere() {
+        val history = mapOf("еда" to 1, "досуг" to 3)
+        val changes = com.example.smartbudget.worker.additions(listOf("Продукты", "", "Досуг"),history)
+        assertEquals(mapOf("Продукты" to 1), changes)
+        org.junit.Assert.assertThrows(IllegalArgumentException::class.java) {
+            com.example.smartbudget.worker.additions(listOf("Продукты", "Еда"),history)
+        }
+    }
+
+    @Test
+    fun monthlyBlocksDoNotOverlapAndPreserveYearBoundaries() {
+        val starts = (0..311).map { com.example.smartbudget.worker.planRow(it) }
+        assertEquals(312, starts.distinct().size)
+        assertEquals(6848, starts[82])
+        assertEquals(6, starts[83])
+        assertEquals(28, starts[84])
+        assertEquals(22, starts.sorted().zipWithNext().minOf { it.second - it.first })
+    }
+
     @After
     fun closeDatabase() {
         database.close()
