@@ -61,6 +61,8 @@ class MainActivity : ComponentActivity() {
         val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
             if (it) scope.launch { refreshBudget() }
         }
+        var manual by rememberSaveable { mutableStateOf(false) }
+        if (manual) ManualEntry { manual = false }
         BackHandler(enabled = config) { config = false }
         if (config) {
             Column(Modifier.fillMaxSize().systemBarsPadding().imePadding().verticalScroll(rememberScrollState()).padding(16.dp),verticalArrangement=Arrangement.spacedBy(12.dp)) {
@@ -74,6 +76,7 @@ class MainActivity : ComponentActivity() {
             item {
                 Text("WhatBought", style = MaterialTheme.typography.headlineLarge)
                 Text(state.orEmpty())
+                Button(onClick = { manual = true }, modifier = Modifier.fillMaxWidth()) { Text("+ Добавить операцию") }
                 Row {
                     TextButton(onClick = { config = !config }) { Text("Настройки") }
                     TextButton(onClick = {
@@ -89,9 +92,10 @@ class MainActivity : ComponentActivity() {
                     }
 
             }
-            item { Text(if (transactions.isEmpty()) "Покупок пока нет" else "Последние покупки", style = MaterialTheme.typography.titleLarge) }
+            item { Text(if (transactions.isEmpty()) "Операций пока нет" else "Последние операции", style = MaterialTheme.typography.titleLarge) }
             items(transactions, key = { it.uuid }) { tx ->
                 var lines by remember { mutableStateOf(emptyList<com.example.smartbudget.data.local.entity.ReceiptItemEntity>()) }
+                val income = tx.sources == MANUAL_INCOME
                 var expanded by remember { mutableStateOf(false) }
                 val count = lines.size
                 LifecycleResumeEffect(tx.status) {
@@ -100,7 +104,7 @@ class MainActivity : ComponentActivity() {
                 }
                 Card(Modifier.fillMaxWidth()) {
                     Column(Modifier.padding(14.dp)) {
-                        Text("%.2f ₽ · %s".format(tx.amount, tx.merchant ?: tx.bankName ?: "Покупка"), style = MaterialTheme.typography.titleMedium)
+                        Text((if (income) "+%.2f ₽ · %s" else "−%.2f ₽ · %s").format(tx.amount, tx.merchant ?: tx.bankName ?: if (income) "Доход" else "Покупка"), style = MaterialTheme.typography.titleMedium)
                         Text(android.text.format.DateFormat.format("dd.MM.yyyy HH:mm", Date(tx.timestamp)).toString() +
                             if (tx.status == TransactionStatus.SYNCED) " · В таблице" else " · На телефоне")
                         tx.category?.let { Text(it) }
@@ -109,11 +113,11 @@ class MainActivity : ComponentActivity() {
                             Text("${line.quantity} × %.2f ₽   ·   %.2f ₽".format(line.price,line.totalSum),style=MaterialTheme.typography.bodySmall)
                         }
                         Row(Modifier.horizontalScroll(rememberScrollState())) {
-                            if (count == 0) TextButton(onClick = {
+                            if (!income && count == 0) TextButton(onClick = {
                                 startActivity(Intent(this@MainActivity, ScanActivity::class.java).putExtra("id", tx.uuid))
-                            }) { Text("Сканировать QR") } else TextButton(onClick = { expanded = !expanded }) { Text(if (expanded) "Скрыть чек" else "Товары ($count)") }
+                            }) { Text("Сканировать QR") } else if (!income) TextButton(onClick = { expanded = !expanded }) { Text(if (expanded) "Скрыть чек" else "Товары ($count)") }
                             if (tx.category == null || tx.status == TransactionStatus.SYNC_ERROR)
-                                names.forEach { name ->
+                                (if (income) incomes() else names).forEach { name ->
                                     TextButton(onClick = { scope.launch {
                                         db.transactionDao().pick(tx.uuid, name)
                                         refreshBudget()
@@ -130,6 +134,7 @@ class MainActivity : ComponentActivity() {
     private fun Config() {
         var sheet by rememberSaveable { mutableStateOf("") }
         var range by rememberSaveable { mutableStateOf("B28:B44") }
+        var upgrading by rememberSaveable { mutableStateOf(false) }
         var create by rememberSaveable { mutableStateOf(false) }
         var existing by rememberSaveable { mutableStateOf(false) }
         var connected by remember { mutableStateOf(settings.getString("sheet",null)) }
@@ -150,7 +155,7 @@ class MainActivity : ComponentActivity() {
             scope.launch {
                 try {
                     kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                        connectBudget(token,create,sheet,range)
+                        if (upgrading) upgradeTemplate(token) else connectBudget(token,create,sheet,range)
                     }
                     connected = settings.getString("sheet",null)
                     note = "Таблица подключена"
@@ -171,7 +176,8 @@ class MainActivity : ComponentActivity() {
                 client.getAuthorizationResultFromIntent(it.data).accessToken
             }.getOrNull() else null)
         }
-        fun authorize(newBook: Boolean) {
+        fun authorize(newBook: Boolean, upgrade: Boolean = false) {
+            upgrading = upgrade
             if (!newBook && runCatching { sheetId(sheet) }.isFailure) {
                 note = "Вставьте ссылку Google Таблиц или ID"
                 return
@@ -192,8 +198,15 @@ class MainActivity : ComponentActivity() {
             Button(onClick = {
                 startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse("https://docs.google.com/spreadsheets/d/$connected/edit")))
             }) { Text("Открыть таблицу") }
+            if (settings.getBoolean("created",false) && !settings.getBoolean("registry",false)) {
+                Text("Обновление создаст копию на Диске и переключит отправку в неё. Переносим значения операций, позиций, плана и категорий. Свои формулы и дополнительные листы останутся в оригинале.")
+                Button(enabled = !busy,onClick = { authorize(true,true) }) { Text("Обновить шаблон в копии") }
+            } else if (settings.getBoolean("registry",false)) {
+                Text("Для переименования измените название в той же строке Сводки и запустите синхронизацию. Для другой категории используйте отдельную строку.")
+            }
             TextButton(onClick = {
-                settings.edit().remove("sheet").remove("categories").remove("state").remove("created").apply()
+                if (busy) return@TextButton
+                settings.edit().remove("registry").remove("sheet").remove("incomeNames").remove("categories").remove("state").remove("created").apply()
                 connected = null
                 note = "Отправка остановлена. Таблица осталась на Диске"
             }) { Text("Отключить таблицу") }
