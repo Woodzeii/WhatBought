@@ -23,7 +23,7 @@
 
 ## Подпись релиза
 
-Ветка build/release собирает неподписанный APK. Для следующей версии повысьте versionCode. Скачайте и распакуйте артефакт проверенного коммита, затем из каталога проекта запустите в PowerShell
+После каждого обновления main GitHub Actions запускает модульные тесты и собирает неподписанный APK в артефакте WhatBought-unsigned. Для следующей версии повысьте versionCode. Скачайте и распакуйте артефакт проверенного коммита, затем из каталога проекта запустите в PowerShell
 
 ```powershell
 .\sign-release.ps1 -UnsignedApk ..\app-release-unsigned.apk -OutputApk ..\WhatBought-release.apk

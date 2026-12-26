@@ -1,7 +1,7 @@
 name: WhatBought debug APK
 on:
-  push:
-    branches: ['build/whatbought-*']
+  pull_request:
+    branches: [main]
   workflow_dispatch:
 
 permissions:
@@ -23,7 +23,7 @@ jobs:
         with:
           gradle-version: '8.9'
       - run: '"$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-35" "build-tools;34.0.0"'
-      - run: gradle --no-daemon :app:assembleDebug
+      - run: gradle --no-daemon :app:testDebugUnitTest :app:assembleDebug
       - name: Verify debug signature
         run: |
           cp app/build/outputs/apk/debug/app-debug.apk WhatBought-debug.apk
@@ -34,5 +34,3 @@ jobs:
           name: WhatBought-debug
           path: WhatBought-debug.apk
           if-no-files-found: error
-      - run: gradle --no-daemon :app:testDebugUnitTest
-
