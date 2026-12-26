@@ -30,6 +30,34 @@ class ProcessIncomingNotificationIntegrationTest {
         ).allowMainThreadQueries().build()
     }
 
+    @Test
+    fun midnightAndLateCategoryKeepPendingChanges() = runBlocking {
+        val dao = database.transactionDao()
+        val tx = com.example.smartbudget.data.local.entity.TransactionEntity(
+            amount = 25.0, timestamp = 50L, createdAt = 50L, sources = "MIR_PAY", notificationId = 1
+        )
+        dao.insert(tx)
+        dao.expire(50L)
+        assertEquals(0, dao.getPendingSyncTransactions().size)
+        dao.expire(51L)
+        assertEquals(tx.uuid, dao.getPendingSyncTransactions().single().uuid)
+        dao.pick(tx.uuid, "Еда")
+        dao.pick(tx.uuid, "Транспорт")
+        dao.confirm(tx.uuid, null, 0)
+        assertEquals("Еда", dao.getPendingSyncTransactions().single().category)
+        dao.confirm(tx.uuid, "Еда", 0)
+        assertEquals(0, dao.getPendingSyncTransactions().size)
+    }
+
+    @Test
+    fun checkQrAmountAndRejectRefund() {
+        val qr = "t=20260101T1930&s=62.41&fn=123&i=123&fp=123&n="
+        assertEquals(6241L, com.example.smartbudget.ui.main.fiscalAmount(qr + "1"))
+        org.junit.Assert.assertThrows(IllegalArgumentException::class.java) {
+            com.example.smartbudget.ui.main.fiscalAmount(qr + "2")
+        }
+    }
+
     @After
     fun closeDatabase() {
         database.close()
@@ -71,3 +99,4 @@ class ProcessIncomingNotificationIntegrationTest {
             assertEquals("MIR_PAY,BANK_APP", storedTransactions.single().sources)
         }
 }
+

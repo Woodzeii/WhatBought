@@ -26,10 +26,10 @@ fun Context.categories() = settings.getString("categories", "Еда\nХотел�
 fun midnight(offset: Long = 0) = LocalDate.now().plusDays(offset).atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli()
 private val lock = Mutex()
 
-suspend fun Context.refreshBudget() = lock.withLock {
+suspend fun Context.refreshBudget(enqueue: Boolean = true) = lock.withLock {
     val dao = db.transactionDao()
     dao.expire(midnight())
-    schedule(this)
+    if (enqueue) schedule(this)
     val rows = dao.observeActiveUnprocessed().first()
     val manager = getSystemService(NotificationManager::class.java)
     if (rows.isEmpty() || !manager.areNotificationsEnabled()) {
@@ -78,3 +78,4 @@ class PickReceiver : BroadcastReceiver() {
         }
     }
 }
+

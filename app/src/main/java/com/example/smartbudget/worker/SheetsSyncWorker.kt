@@ -77,7 +77,11 @@ class SheetsSyncWorker(val ctx: Context, params: WorkerParameters) : CoroutineWo
             val names = sheets.read("'Сводка'!" + prefs.getString("range","A2:A"))
                 .map { it.optString(0).trim() }.filter { it.isNotEmpty() }.distinct()
             require(names.isNotEmpty())
-            prefs.edit().putString("categories", names.joinToString("\n")).apply()
+            if (prefs.getString("sheet", null) != id) return@withContext Result.success()
+            if (names != ctx.categories()) {
+                prefs.edit().putString("categories", names.joinToString("\n")).apply()
+                ctx.refreshBudget(enqueue = false)
+            }
             val pending = dao.getPendingSyncTransactions()
             val rows = if (pending.isEmpty()) emptyList() else sheets.read("'Транзакции'!B:O")
             val knownItems by lazy { sheets.read("'Позиции'!A:A").map { it.optString(0) }.toSet() }
@@ -99,6 +103,7 @@ class SheetsSyncWorker(val ctx: Context, params: WorkerParameters) : CoroutineWo
                 } else if (tx.category != null && rows[index].optString(3).isBlank()) {
                     sheets.pick(index + 1, tx.category)
                 }
+                if (prefs.getString("sheet", null) != id) break
                 val items = ctx.db.receiptItemDao().getForTransaction(tx.uuid)
                 if (items.isNotEmpty() && tx.uuid !in knownItems) {
                     sheets.append("'Позиции'!A:E", items.map {
@@ -118,3 +123,4 @@ class SheetsSyncWorker(val ctx: Context, params: WorkerParameters) : CoroutineWo
         } finally { syncLock.unlock() }
     }
 }
+
