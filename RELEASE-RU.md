@@ -23,7 +23,11 @@
 
 ## Подпись релиза
 
-После каждого обновления main GitHub Actions запускает модульные тесты и собирает неподписанный APK в артефакте WhatBought-unsigned. Для следующей версии повысьте versionCode. Скачайте и распакуйте артефакт проверенного коммита, затем из каталога проекта запустите в PowerShell
+После каждого обновления main GitHub Actions запускает модульные тесты и собирает WhatBought-unsigned. Отдельное задание без checkout подписывает APK и сверяет SHA-256 сертификата. Для установки скачайте WhatBought-signed и распакуйте WhatBought.apk. Срок хранения обоих архивов составляет 7 дней.
+
+Окружение apk-signing ограничено веткой main. WB_STORE_B64 содержит хранилище PKCS12 в Base64, WB_STORE_PASSWORD содержит пароль. Проверяйте изменения всех workflow перед слиянием. Сохраняйте переносимую копию ключа и отдельно пароль к ней вне GitHub.
+
+Для резервной локальной подписи используйте WhatBought-unsigned. Для следующей версии повысьте versionCode. Скачайте и распакуйте артефакт проверенного коммита, затем из каталога проекта запустите в PowerShell
 
 ```powershell
 .\sign-release.ps1 -UnsignedApk ..\app-release-unsigned.apk -OutputApk ..\WhatBought-release.apk
