@@ -50,9 +50,9 @@ fun request(url: String, token: String, body: JSONObject? = null): JSONObject {
 }
 
 class Sheets(val id: String, val token: String) {
-    val base = "https://sheets.googleapis.com/v4/spreadsheets/$id/values/"
+    val base = "https://sheets.googleapis.com/v4/spreadsheets/$id/values"
     fun read(range: String): List<JSONArray> {
-        val rows = request(base + Uri.encode(range), token).optJSONArray("values") ?: return emptyList()
+        val rows = request(base + "/" + Uri.encode(range), token).optJSONArray("values") ?: return emptyList()
         return List(rows.length()) { rows.getJSONArray(it) }
     }
     private val sheetIds by lazy {

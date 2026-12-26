@@ -41,7 +41,7 @@ fun Sheets.rememberLabels(expenses: List<String>, income: List<String>): Pair<Ma
         codes(3).mapValues { income.getOrNull(it.value-1).orEmpty() }
 }
 
-private fun Sheets.raw(range: String) = request(base + android.net.Uri.encode(range) +
+private fun Sheets.raw(range: String) = request(base + "/" + android.net.Uri.encode(range) +
     "?valueRenderOption=UNFORMATTED_VALUE&dateTimeRenderOption=SERIAL_NUMBER",token)
     .optJSONArray("values") ?: JSONArray()
 
