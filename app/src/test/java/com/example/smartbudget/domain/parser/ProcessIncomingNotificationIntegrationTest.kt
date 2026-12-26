@@ -115,5 +115,3 @@ class ProcessIncomingNotificationIntegrationTest {
             assertEquals("MIR_PAY,BANK_APP", storedTransactions.single().sources)
         }
 }
-
-

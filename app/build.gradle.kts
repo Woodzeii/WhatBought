@@ -15,8 +15,8 @@ android {
         applicationId = "com.example.smartbudget"
         minSdk = 26
         targetSdk = 35
-        versionCode = 3
-        versionName = "1.2"
+        versionCode = 4
+        versionName = "1.2.1"
     }
 
     sourceSets.getByName("main").assets.srcDir(rootProject.file("template"))
@@ -75,5 +75,3 @@ dependencies {
 ksp {
     arg("room.schemaLocation", "$projectDir/schemas")
 }
-
-

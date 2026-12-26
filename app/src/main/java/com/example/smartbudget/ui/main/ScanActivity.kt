@@ -73,4 +73,3 @@ class ScanActivity : ComponentActivity() {
         }
     }
 }
-

@@ -243,5 +243,3 @@ class MainActivity : ComponentActivity() {
         }) { Text("Удалить ключ и настройки прокси") }
     }
 }
-
-
