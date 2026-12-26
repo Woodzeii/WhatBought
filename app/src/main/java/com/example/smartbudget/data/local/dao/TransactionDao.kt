@@ -13,7 +13,13 @@ import kotlinx.coroutines.flow.Flow
 
 @Dao
 interface TransactionDao {
-    @Query("UPDATE transactions SET category=:name, status='CATEGORIZED_READY_TO_SYNC' WHERE uuid=:id AND (category IS NULL OR status='SYNC_ERROR')")
+    @Query("UPDATE transactions SET status='DELETE_PENDING' WHERE uuid=:id")
+    suspend fun queueDeletion(id: String)
+
+    @Query("DELETE FROM transactions WHERE uuid=:id AND status='DELETE_PENDING'")
+    suspend fun finishDeletion(id: String)
+
+    @Query("UPDATE transactions SET category=:name, status=CASE WHEN status='EDIT_PENDING' THEN status ELSE 'CATEGORIZED_READY_TO_SYNC' END WHERE uuid=:id AND status != 'DELETE_PENDING' AND (category IS NULL OR status='SYNC_ERROR')")
     suspend fun pick(id: String, name: String)
 
     @Query("UPDATE transactions SET status='CATEGORIZED_READY_TO_SYNC' WHERE createdAt < :start AND status='NEW_UNPROCESSED'")
@@ -27,7 +33,7 @@ interface TransactionDao {
     @Query(
         """
         SELECT * FROM transactions
-        WHERE sources NOT IN ('MANUAL_INCOME', 'MANUAL_EXPENSE') AND amount = :amount AND timestamp BETWEEN :minTimestamp AND :maxTimestamp
+        WHERE status NOT IN ('DELETE_PENDING','EDIT_PENDING') AND sources NOT IN ('MANUAL_INCOME', 'MANUAL_EXPENSE') AND amount = :amount AND timestamp BETWEEN :minTimestamp AND :maxTimestamp
         ORDER BY timestamp DESC
         """
     )
@@ -46,13 +52,13 @@ interface TransactionDao {
     )
     fun observeActiveUnprocessed(): Flow<List<TransactionEntity>>
 
-    @Query("SELECT * FROM transactions ORDER BY timestamp DESC LIMIT 50")
+    @Query("SELECT * FROM transactions WHERE status != 'DELETE_PENDING' ORDER BY timestamp DESC")
     fun observeRecentTransactions(): Flow<List<TransactionEntity>>
 
     @Query(
         """
         SELECT * FROM transactions
-        WHERE status IN ('CATEGORIZED_READY_TO_SYNC', 'SYNC_ERROR')
+        WHERE status IN ('CATEGORIZED_READY_TO_SYNC', 'SYNC_ERROR', 'EDIT_PENDING', 'DELETE_PENDING')
         ORDER BY timestamp ASC
         """
     )

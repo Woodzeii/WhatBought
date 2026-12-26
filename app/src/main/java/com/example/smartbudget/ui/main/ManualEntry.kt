@@ -17,7 +17,12 @@ import androidx.compose.ui.unit.dp
 import com.example.smartbudget.data.local.entity.TransactionEntity
 import com.example.smartbudget.domain.model.TransactionStatus
 import com.example.smartbudget.service.*
-import com.example.smartbudget.worker.schedule
+import androidx.room.withTransaction
+import com.example.smartbudget.domain.model.Transaction
+import com.google.mlkit.vision.codescanner.GmsBarcodeScanning
+import kotlinx.coroutines.tasks.await
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import java.time.*
 import java.time.format.DateTimeFormatter
 import java.util.UUID
@@ -34,33 +39,74 @@ fun Context.incomes() = settings.getString("incomeNames",null)?.lines()?.filter 
     ?.takeIf { it.isNotEmpty() } ?: listOf("Зарплата","Стипендия","Подработка","Кешбэк","Подарки","Проценты","Прочие доходы")
 
 @Composable
-fun ManualEntry(close: () -> Unit) {
+fun ManualEntry(edit: Transaction? = null, close: () -> Unit) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
-    var income by rememberSaveable { mutableStateOf(false) }
-    var amount by rememberSaveable { mutableStateOf("") }
-    var description by rememberSaveable { mutableStateOf("") }
-    var category by rememberSaveable { mutableStateOf<String?>(null) }
+    var income by rememberSaveable { mutableStateOf(edit?.sources == MANUAL_INCOME) }
+    var qr by rememberSaveable { mutableStateOf<String?>(null) }
+    val keyboard = LocalSoftwareKeyboardController.current
+    var amount by rememberSaveable { mutableStateOf(edit?.amount?.let { "%.2f".format(java.util.Locale.US,it) }.orEmpty()) }
+    var description by rememberSaveable { mutableStateOf(edit?.merchant.orEmpty()) }
+    var category by rememberSaveable { mutableStateOf<String?>(edit?.category) }
     var menu by remember { mutableStateOf(false) }
     var saving by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf("") }
-    var timestamp by rememberSaveable { mutableLongStateOf(System.currentTimeMillis()) }
+    var timestamp by rememberSaveable { mutableLongStateOf(edit?.timestamp ?: System.currentTimeMillis()) }
     val time = Instant.ofEpochMilli(timestamp).atZone(ZoneId.systemDefault())
-    val id = rememberSaveable { UUID.randomUUID().toString() }
+    val id = edit?.uuid ?: rememberSaveable { UUID.randomUUID().toString() }
     val names = if (income) ctx.incomes() else ctx.categories()
+    if (menu) {
+        val maxHeight = (LocalConfiguration.current.screenHeightDp * 0.48f).dp
+        AlertDialog(onDismissRequest={ menu=false },title={ Text("Категория") },
+            text={
+                Column(Modifier.fillMaxWidth().heightIn(max=maxHeight).verticalScroll(rememberScrollState())) {
+                    for (name in listOf<String?>(null) + names) {
+                        TextButton(onClick={ category=name; menu=false },modifier=Modifier.fillMaxWidth()) {
+                            Text((if (category == name) "✓  " else "") + (name ?: "Без категории"),modifier=Modifier.fillMaxWidth())
+                        }
+                    }
+                }
+            },
+            confirmButton={ TextButton(onClick={ menu=false }) { Text("Закрыть") } })
+        return
+    }
     AlertDialog(
         onDismissRequest = { if (!saving) close() },
-        title = { Text("Новая операция") },
+        title = { Text(if (edit == null) "Новая операция" else "Изменить операцию") },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(8.dp)) {
                 Row(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
                     listOf(false,true).forEach { kind ->
-                        FilterChip(selected = income == kind,onClick = {
-                            if (kind != income) { income = kind; category = null }
+                        FilterChip(enabled = edit == null && !saving,selected = income == kind,onClick = {
+                            if (kind != income) { income = kind; category = null; qr = null }
                         },label = { Text(if (kind) "Доход" else "Расход") })
                     }
                 }
-                OutlinedTextField(amount,{ amount = it; error = "" },singleLine=true,
+                OutlinedButton(onClick={ keyboard?.hide(); menu=true },modifier=Modifier.fillMaxWidth()) {
+                    Text(category ?: "Выбрать категорию ▾")
+                }
+                if (!income && edit == null) {
+                    if (qr == null) OutlinedButton(enabled=!saving,modifier=Modifier.fillMaxWidth(),onClick={
+                        keyboard?.hide()
+                        saving=true
+                        error=""
+                        scope.launch {
+                            try {
+                                val raw = GmsBarcodeScanning.getClient(ctx).startScan().await().rawValue!!
+                                val cents = fiscalAmount(raw)
+                                timestamp = fiscalTime(raw)
+                                amount = java.math.BigDecimal.valueOf(cents,2).toPlainString()
+                                qr=raw
+                            } catch (_: Exception) {
+                                error="Сканирование отменено или QR не распознан"
+                            } finally { saving=false }
+                        }
+                    }) { Text("Сканировать чек") }
+                    else TextButton(enabled=!saving,onClick={ qr=null; error="" }) {
+                        Text("Убрать чек и оставить сумму")
+                    }
+                }
+                OutlinedTextField(amount,{ amount = it; error = "" },readOnly=qr!=null,singleLine=true,
                     label={ Text("Сумма, ₽") },keyboardOptions=KeyboardOptions(keyboardType=KeyboardType.Decimal))
                 Row {
                     TextButton(onClick = {
@@ -74,17 +120,6 @@ fun ManualEntry(close: () -> Unit) {
                         },time.hour,time.minute,true).show()
                     }) { Text(time.format(DateTimeFormatter.ofPattern("HH:mm"))) }
                 }
-                Box {
-                    OutlinedButton(onClick={ menu=true },modifier=Modifier.fillMaxWidth()) {
-                        Text(category ?: "Выбрать категорию ▾")
-                    }
-                    DropdownMenu(expanded=menu,onDismissRequest={ menu=false }) {
-                        DropdownMenuItem(text={ Text("Без категории") },onClick={ category=null; menu=false })
-                        names.forEach { name ->
-                            DropdownMenuItem(text={ Text(name) },onClick={ category=name; menu=false })
-                        }
-                    }
-                }
                 OutlinedTextField(description,{ description=it.take(250) },singleLine=true,
                     label={ Text("Описание") },placeholder={ Text("Необязательно") })
                 if (error.isNotBlank()) Text(error,color=MaterialTheme.colorScheme.error)
@@ -92,6 +127,7 @@ fun ManualEntry(close: () -> Unit) {
         },
         confirmButton = {
             Button(enabled=!saving,onClick={
+                if (saving) return@Button
                 val sum = manualAmount(amount)
                 if (sum == null) error="Введите положительную сумму, например 125,50"
                 else if (time.year !in 2020..2045) error="Выберите год с 2020 по 2045"
@@ -103,16 +139,27 @@ fun ManualEntry(close: () -> Unit) {
                         status=TransactionStatus.CATEGORIZED_READY_TO_SYNC,notificationId=id.hashCode())
                     scope.launch {
                         try {
-                            ctx.db.transactionDao().insert(entry)
-                            schedule(ctx)
+                            val items = qr?.let { ctx.receiptItems(id,it) }.orEmpty()
+                            val dao = ctx.db.transactionDao()
+                            if (edit == null) dao.saveTransactionWithReceiptItems(entry,items)
+                            else ctx.db.withTransaction {
+                                val current = requireNotNull(dao.lookup(id))
+                                require(current.status != TransactionStatus.DELETE_PENDING)
+                                dao.update(current.copy(amount=sum,merchant=entry.merchant,timestamp=entry.timestamp,
+                                    category=entry.category,status=TransactionStatus.EDIT_PENDING))
+                            }
+                            ctx.refreshBudget()
                             close()
+                        } catch (e: ReceiptFailure) {
+                            error=e.reason + ". Можно убрать чек и сохранить только операцию."
+                            saving=false
                         } catch (_: Exception) {
-                            error="Проверьте список операций и повторите попытку"
+                            error=if (qr!=null) "Чек недоступен. Повторите или уберите чек для сохранения без товаров" else "Не удалось сохранить операцию"
                             saving=false
                         }
                     }
                 }
-            }) { Text("Сохранить") }
+            }) { Text(if (saving) "Подождите…" else "Сохранить") }
         },
         dismissButton={ TextButton(enabled=!saving,onClick=close) { Text("Отмена") } }
     )

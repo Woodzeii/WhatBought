@@ -1,6 +1,10 @@
 package com.example.smartbudget.ui.main
 
 import android.os.Bundle
+import android.content.Context
+import java.time.*
+import java.time.format.DateTimeFormatter
+import kotlin.coroutines.resume
 import android.content.Intent
 import android.widget.Toast
 import androidx.activity.ComponentActivity
@@ -21,45 +25,70 @@ fun fiscalAmount(raw: String): Long {
     val fields = raw.split("&").associate { it.substringBefore("=") to it.substringAfter("=") }
     require(fields["n"] == "1" && listOf("fn","i","fp").all { fields[it]?.matches(Regex("[0-9]+")) == true })
     require(fields["t"]?.matches(Regex("[0-9]{8}T[0-9]{4,6}")) == true)
-    return fields.getValue("s").toBigDecimal().movePointRight(2).longValueExact()
+    require(fields.getValue("s").matches(Regex("[0-9]{1,10}([.][0-9]{1,2})?")))
+    return fields.getValue("s").toBigDecimal().movePointRight(2).longValueExact().also { require(it > 0) }
+}
+
+fun fiscalTime(raw: String): Long {
+    val value = raw.split("&").first { it.startsWith("t=") }.drop(2)
+    val parser = DateTimeFormatter.ofPattern("uuuuMMdd'T'HHmm[ss]").withResolverStyle(java.time.format.ResolverStyle.STRICT)
+    return LocalDateTime.parse(value,parser).atZone(ZoneId.systemDefault()).toInstant().toEpochMilli()
+}
+
+suspend fun Context.receiptItems(id: String, raw: String): List<ReceiptItemEntity> = withContext(Dispatchers.IO) {
+    val cents = fiscalAmount(raw)
+    val token = readToken()
+    val url = settings.getString("proxy","").orEmpty()
+    val key = settings.getString("key","").orEmpty()
+    val result = when {
+        token != null -> loadCheck(token,raw)
+        url.startsWith("https://") && key.isNotBlank() -> request(url,key,JSONObject().put("qr",raw))
+        else -> throw ReceiptFailure("Для загрузки товаров укажите API-ключ в настройках")
+    }
+    if (result.getLong("totalSum") != cents) throw ReceiptFailure("Сумма от сервиса не совпадает с QR. Чек не прикреплён")
+    val lines = result.getJSONArray("items")
+    require(lines.length() in 1..1000)
+    List(lines.length()) {
+        val line = lines.getJSONObject(it)
+        ReceiptItemEntity(transactionUuid=id,name=line.getString("name"),
+            quantity=line.getDouble("quantity"),price=line.getLong("price") / 100.0,
+            totalSum=line.getLong("sum") / 100.0)
+    }
 }
 
 class ScanActivity : ComponentActivity() {
+    private suspend fun confirmPrice(old: Double, amount: Double) = suspendCancellableCoroutine<Boolean> { result ->
+        val dialog = android.app.AlertDialog.Builder(this)
+            .setTitle("Заменить сумму покупки?")
+            .setMessage("В операции %.2f ₽, в чеке %.2f ₽. Проверьте, что это та же покупка.".format(old,amount))
+            .setPositiveButton("Взять сумму чека") { _,_ -> result.resume(true) }
+            .setNegativeButton("Отмена") { _,_ -> result.resume(false) }
+            .setOnCancelListener { result.resume(false) }.show()
+        result.invokeOnCancellation { dialog.dismiss() }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val id = intent.getStringExtra("id") ?: return finish()
         lifecycleScope.launch {
-            val url = settings.getString("proxy","").orEmpty()
-            val key = settings.getString("key","").orEmpty()
-            var message = "Введите API-ключ proverkacheka.com в настройках"
+            var message = "QR не прочитан. Выберите категорию вручную"
             try {
-                val token = withContext(Dispatchers.IO) { readToken() }
-                require(token != null || (url.startsWith("https://") && key.isNotBlank()))
-                message = "QR не прочитан. Выберите категорию вручную"
                 val raw = GmsBarcodeScanning.getClient(this@ScanActivity).startScan().await().rawValue!!
                 val cents = fiscalAmount(raw)
                 val tx = db.transactionDao().lookup(id)!!
-                message = "Сумма чека не совпадает с покупкой"
-                require(cents == (tx.amount * 100).roundToLong())
-                message = "Чек недоступен. Выберите категорию вручную"
-                val result = withContext(Dispatchers.IO) {
-                    if (token != null) loadCheck(token,raw)
-                    else request(url, key, JSONObject().put("qr", raw))
-                }
-                require(result.getLong("totalSum") == cents)
-                val lines = result.getJSONArray("items")
-                require(lines.length() in 1..1000)
-                val items = List(lines.length()) {
-                    val line = lines.getJSONObject(it)
-                    ReceiptItemEntity(transactionUuid = id, name = line.getString("name"),
-                        quantity = line.getDouble("quantity"), price = line.getLong("price") / 100.0,
-                        totalSum = line.getLong("sum") / 100.0)
-                }
-                message = "Чек уже сохранён"
+                val changed = cents != (tx.amount * 100).roundToLong()
+                if (changed && !confirmPrice(tx.amount,cents/100.0)) return@launch finish()
+                message = "Чек недоступен. Повторите позже"
+                val items = receiptItems(id,raw)
+                message = "Покупка изменилась или чек уже сохранён"
                 db.withTransaction {
+                    val latest = db.transactionDao().lookup(id)!!
+                    require(latest.status != TransactionStatus.DELETE_PENDING && latest.amount == tx.amount)
                     require(db.receiptItemDao().getForTransaction(id).isEmpty())
                     db.receiptItemDao().insertAll(items)
-                    db.transactionDao().updateStatus(id, TransactionStatus.CATEGORIZED_READY_TO_SYNC)
+                    db.transactionDao().update(latest.copy(amount=cents/100.0,
+                        status=if (changed || latest.status==TransactionStatus.EDIT_PENDING)
+                            TransactionStatus.EDIT_PENDING else TransactionStatus.CATEGORIZED_READY_TO_SYNC))
                 }
                 refreshBudget()
                 message = "Сохранено позиций: ${items.size}"
@@ -68,7 +97,7 @@ class ScanActivity : ComponentActivity() {
                 if (!isActive) return@launch
                 startActivity(Intent(this@ScanActivity, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP))
             }
-            Toast.makeText(this@ScanActivity, message, Toast.LENGTH_LONG).show()
+            Toast.makeText(this@ScanActivity,message,Toast.LENGTH_LONG).show()
             finish()
         }
     }

@@ -113,6 +113,41 @@ class ProcessIncomingNotificationIntegrationTest {
         assertEquals(0,database.transactionDao().findCandidateForEnrichment(50.0,0L,200L).size)
     }
 
+    @Test
+    fun receiptFieldsAndDeletionTargets() {
+        val raw = "t=20261231T235959&s=240.10&fn=123&i=123&fp=123&n=1"
+        assertEquals(24010L,com.example.smartbudget.ui.main.fiscalAmount(raw))
+        val expected = java.time.LocalDateTime.of(2026,12,31,23,59,59).atZone(java.time.ZoneId.systemDefault())
+        assertEquals(expected.toInstant().toEpochMilli(),com.example.smartbudget.ui.main.fiscalTime(raw))
+        assertEquals(expected.withSecond(0).toInstant().toEpochMilli(),
+            com.example.smartbudget.ui.main.fiscalTime(raw.replace("235959","2359")))
+        val rows = List(4) { org.json.JSONArray() } + org.json.JSONArray().put("tx")
+        val items = listOf("UUID","tx","other","tx").map { org.json.JSONArray().put(it) }
+        assertEquals(listOf("'Транзакции'!B5:E5","'Транзакции'!O5","'Позиции'!A2:E2","'Позиции'!A4:E4"),
+            com.example.smartbudget.worker.deletionRanges("tx",false,rows,items))
+        assertEquals("'Транзакции'!G5:J5",com.example.smartbudget.worker.operationRange(5,true))
+        assertEquals(emptyList<String>(),com.example.smartbudget.worker.deletionRanges("missing",false,rows,items))
+    }
+
+    @Test
+    fun editedPurchaseAndReceiptStayQueuedUntilDeletionIsConfirmed() = runBlocking {
+        val dao = database.transactionDao()
+        val tx = com.example.smartbudget.data.local.entity.TransactionEntity(
+            amount=45.0,timestamp=100L,sources="MANUAL_EXPENSE",notificationId=1)
+        val item = com.example.smartbudget.data.local.entity.ReceiptItemEntity(
+            transactionUuid=tx.uuid,name="Хлеб",quantity=1.0,price=45.0,totalSum=45.0)
+        dao.saveTransactionWithReceiptItems(tx,listOf(item))
+        dao.update(tx.copy(merchant="Магазин",status=com.example.smartbudget.domain.model.TransactionStatus.EDIT_PENDING))
+        assertEquals("Магазин",dao.getPendingSyncTransactions().single().merchant)
+        dao.queueDeletion(tx.uuid)
+        dao.pick(tx.uuid,"Еда")
+        assertEquals(0,dao.observeRecentTransactions().first().size)
+        assertEquals("DELETE_PENDING",dao.getPendingSyncTransactions().single().status.name)
+        dao.finishDeletion(tx.uuid)
+        assertEquals(0,database.receiptItemDao().getForTransaction(tx.uuid).size)
+        org.junit.Assert.assertNull(dao.lookup(tx.uuid))
+    }
+
     @After
     fun closeDatabase() {
         database.close()
