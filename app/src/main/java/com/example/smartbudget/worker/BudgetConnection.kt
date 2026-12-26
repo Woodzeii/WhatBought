@@ -68,7 +68,8 @@ fun Context.connectBudget(token: String, create: Boolean, link: String, range: S
         val data = JSONObject().put("range","'Сводка'!J3:J4").put("values",values)
         request(book.base + ":batchUpdate",token,JSONObject().put("valueInputOption","RAW").put("data",JSONArray().put(data)))
     }
-    settings.edit().putBoolean("registry",registry).putString("sheet",id).putBoolean("created",create).putString("range",categories)
+    val monthly = registry && book.hasStarts()
+    settings.edit().putBoolean("monthlyStarts",monthly).putBoolean("registry",registry).putString("sheet",id).putBoolean("created",create).putString("range",categories)
         .putString("categories",names.joinToString("\n")).remove("pendingTemplate")
         .putString("state","Таблица подключена · ожидание синхронизации").commit()
     schedule(this)

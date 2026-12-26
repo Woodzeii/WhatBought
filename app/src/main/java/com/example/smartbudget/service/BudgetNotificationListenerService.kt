@@ -24,6 +24,8 @@ internal fun NotificationParserManager.parsePayment(pkg: String, n: Notification
     val titles = listOfNotNull(data.getCharSequence(Notification.EXTRA_TITLE),
         data.getCharSequence(Notification.EXTRA_TITLE_BIG)).map { it.clean() }.distinct()
     val content = buildList {
+        data.getCharSequence(Notification.EXTRA_SUB_TEXT)?.let { add(it.toString()) }
+        data.getCharSequence(Notification.EXTRA_SUMMARY_TEXT)?.let { add(it.toString()) }
         data.getCharSequence(Notification.EXTRA_BIG_TEXT)?.let { add(it.toString()) }
         data.getCharSequenceArray(Notification.EXTRA_TEXT_LINES)?.let { add(it.joinToString("\n")) }
         data.getCharSequence(Notification.EXTRA_TEXT)?.let { add(it.toString()) }
@@ -31,10 +33,22 @@ internal fun NotificationParserManager.parsePayment(pkg: String, n: Notification
             (message as? android.os.Bundle)?.getCharSequence("text")?.let { add(it.toString()) }
         }
     }
-    for (body in content.distinct()) {
+    for (body in (content + titles).distinct()) {
         val lines = body.lines().map { it.clean() }.filter { it.isNotBlank() }
         val text = body.clean()
-        for (title in titles) parse(pkg,title,text,posted)?.let { return it }
+        val normalized = text.replace(Regex("""(?i)(?<=\d) *(?:руб(?:лей|ля)?\.?|р\.|RUB)(?= |$|[.,—])"""), " ₽")
+        for (title in titles) parse(pkg,title,normalized,posted)?.let { return it }
+        if (pkg == "ru.nspk.mirpay" &&
+            normalized.contains(Regex("""(?i)Сумма +[\d ,.]+₽""")) &&
+            normalized.contains(Regex("""(?i)Карта +Mir\b""")) &&
+            normalized.contains(Regex("""\d{2}\.\d{2}\.\d{4}, *\d{2}:\d{2}""")) &&
+            (titles + normalized).none { it.contains(Regex("отмен|возврат|отклон|перевод",RegexOption.IGNORE_CASE)) }) {
+            parse(pkg,"Оплата покупки",normalized,posted)?.let { return it }
+        }
+        if (pkg == "ru.sberbankmobile") {
+            val combined = Regex("""^(Покупка .+?) +([0-9][0-9 ,.]*₽.*)$""").matchEntire(normalized)
+            if (combined != null) parse(pkg,combined.groupValues[1],combined.groupValues[2],posted)?.let { return it }
+        }
         if (lines.size > 1) parse(pkg,lines.first(),lines.drop(1).joinToString(" "),posted)?.let { return it }
     }
     return null
@@ -79,14 +93,19 @@ class BudgetNotificationListenerService : NotificationListenerService() {
         if (sbn.notification.flags and Notification.FLAG_GROUP_SUMMARY != 0) return
         serviceScope.launch {
             serial.withLock {
-                fun report(result: String) {
+                fun report(result: String, recognized: Boolean = false) {
                     val time = LocalTime.now().format(DateTimeFormatter.ofPattern("HH:mm:ss"))
-                    settings.edit().putString(provider,"$time · $result").apply()
+                    val editor = settings.edit().putString(provider,"$time · $result")
+                    if (recognized) editor.putString("last_$provider","$time · $result")
+                    editor.apply()
                 }
                 try {
                     val event = notificationParserManager.parsePayment(sbn.packageName,sbn.notification,sbn.postTime)
                     if (event == null) {
-                        report("уведомление без распознанной покупки")
+                        val extras = sbn.notification.extras
+                        val readable = listOf(Notification.EXTRA_TITLE, Notification.EXTRA_TEXT, Notification.EXTRA_BIG_TEXT,
+                            Notification.EXTRA_TITLE_BIG).any { !extras?.getCharSequence(it).isNullOrBlank() }
+                        report(if (readable) "формат покупки не распознан" else "нет доступного текста")
                         return@withLock
                     }
                     val seen = getSharedPreferences("payment_events",MODE_PRIVATE)
@@ -94,17 +113,27 @@ class BudgetNotificationListenerService : NotificationListenerService() {
                         sbn.notification.`when`.takeIf { it > 0 } ?: sbn.postTime
                     val key = java.util.UUID.nameUUIDFromBytes(
                         "${sbn.key}:$stamp:${event.amount}:${event.cardLast4}".toByteArray()).toString()
-                    if (seen.contains(key)) return@withLock
+                    if (seen.contains(key)) {
+                        report("повтор уведомления",true)
+                        return@withLock
+                    }
+                    val manual = db.transactionDao().hasManual(event.amount,
+                        event.timestamp-180000,
+                        event.timestamp+180000)
                     val existing = replay && db.transactionDao()
                         .findCandidateForEnrichment(event.amount,event.timestamp-60000,event.timestamp+60000)
                         .any { event.source.name in it.sources.split(",") &&
                             (event.cardLast4 == null || it.cardLast4 == null || event.cardLast4 == it.cardLast4) }
-                    if (!existing) processIncomingNotification(event)
+                    if (!existing && !manual) processIncomingNotification(event)
                     val editor = seen.edit()
                     seen.all.forEach { (k,v) -> if (v is Long && v < midnight(-2)) editor.remove(k) }
                     editor.putLong(key,sbn.postTime).apply()
                     refreshBudget()
-                    report(if (existing) "уже в истории" else "покупка распознана")
+                    report(when {
+                        existing -> "уже в истории"
+                        manual -> "совпала сумма ручной записи · пропущено"
+                        else -> "покупка распознана"
+                    },true)
                 } catch (e: CancellationException) {
                     throw e
                 } catch (_: Exception) {
