@@ -1,7 +1,7 @@
 name: WhatBought unsigned release
 on:
   push:
-    branches: [build/release]
+    branches: [main]
   workflow_dispatch:
 
 permissions:
