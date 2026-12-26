@@ -27,8 +27,8 @@ fun schedule(context: Context, periodic: Boolean = false) {
     }
 }
 
-fun googleRequest() = AuthorizationRequest.builder()
-    .setRequestedScopes(listOf(Scope("https://www.googleapis.com/auth/spreadsheets"))).build()
+fun googleRequest(created: Boolean) = AuthorizationRequest.builder()
+    .setRequestedScopes(listOf(Scope(if (created) "https://www.googleapis.com/auth/drive.file" else "https://www.googleapis.com/auth/spreadsheets"))).build()
 
 fun request(url: String, token: String, body: JSONObject? = null): JSONObject {
     val conn = URL(url).openConnection() as javax.net.ssl.HttpsURLConnection
@@ -47,15 +47,39 @@ fun request(url: String, token: String, body: JSONObject? = null): JSONObject {
     } finally { conn.disconnect() }
 }
 
-private class Sheets(val id: String, val token: String) {
+class Sheets(val id: String, val token: String) {
     val base = "https://sheets.googleapis.com/v4/spreadsheets/$id/values/"
     fun read(range: String): List<JSONArray> {
         val rows = request(base + Uri.encode(range), token).optJSONArray("values") ?: return emptyList()
         return List(rows.length()) { rows.getJSONArray(it) }
     }
-    fun append(range: String, rows: List<JSONArray>) {
-        request(base + Uri.encode(range) + ":append?valueInputOption=RAW&insertDataOption=INSERT_ROWS",
-            token, JSONObject().put("values", JSONArray(rows)))
+    private val sheetIds by lazy {
+        val tabs = request("https://sheets.googleapis.com/v4/spreadsheets/$id?fields=sheets.properties",token)
+            .getJSONArray("sheets")
+        List(tabs.length()) { tabs.getJSONObject(it).getJSONObject("properties") }
+            .associate { it.getString("title") to it.getInt("sheetId") }
+    }
+    fun append(tab: String, rows: List<JSONArray>) {
+        val data = JSONArray()
+        for (row in rows) {
+            val cells = JSONArray()
+            if (tab == "Транзакции") cells.put(JSONObject())
+            for (i in 0 until row.length()) {
+                val cell = JSONObject()
+                if (!row.isNull(i)) {
+                    val value = row.get(i)
+                    val key = if (value is Number) "numberValue" else "stringValue"
+                    cell.put("userEnteredValue",JSONObject().put(key,value))
+                }
+                cells.put(cell)
+            }
+            data.put(JSONObject().put("values",cells))
+        }
+        val append = JSONObject().put("sheetId",sheetIds.getValue(tab))
+            .put("rows",data).put("fields","userEnteredValue")
+        val requests = JSONArray().put(JSONObject().put("appendCells",append))
+        request("https://sheets.googleapis.com/v4/spreadsheets/$id:batchUpdate",token,
+            JSONObject().put("requests",requests))
     }
     fun pick(row: Int, name: String) {
         val data = JSONObject().put("range", "'Транзакции'!E$row").put("values", JSONArray().put(JSONArray().put(name)))
@@ -72,9 +96,9 @@ class SheetsSyncWorker(val ctx: Context, params: WorkerParameters) : CoroutineWo
             dao.expire(midnight())
             val prefs = ctx.settings
             val id = prefs.getString("sheet", null) ?: return@withContext Result.success()
-            val auth = Identity.getAuthorizationClient(ctx).authorize(googleRequest()).await()
+            val auth = Identity.getAuthorizationClient(ctx).authorize(googleRequest(prefs.getBoolean("created",false))).await()
             val sheets = Sheets(id, auth.accessToken ?: error("OAuth"))
-            val names = sheets.read("'Сводка'!" + prefs.getString("range","A2:A"))
+            val names = sheets.read("'Сводка'!" + prefs.getString("range","B28:B44"))
                 .map { it.optString(0).trim() }.filter { it.isNotEmpty() }.distinct()
             require(names.isNotEmpty())
             if (prefs.getString("sheet", null) != id) return@withContext Result.success()
@@ -99,14 +123,14 @@ class SheetsSyncWorker(val ctx: Context, params: WorkerParameters) : CoroutineWo
                         .format(DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss"))
                     val row = JSONArray().put(date).put(tx.amount).put(tx.merchant.orEmpty()).put(tx.category.orEmpty())
                     row.put(13, tx.uuid)
-                    sheets.append("'Транзакции'!B:O", listOf(row))
+                    sheets.append("Транзакции", listOf(row))
                 } else if (tx.category != null && rows[index].optString(3).isBlank()) {
                     sheets.pick(index + 1, tx.category)
                 }
                 if (prefs.getString("sheet", null) != id) break
                 val items = ctx.db.receiptItemDao().getForTransaction(tx.uuid)
                 if (items.isNotEmpty() && tx.uuid !in knownItems) {
-                    sheets.append("'Позиции'!A:E", items.map {
+                    sheets.append("Позиции", items.map {
                         JSONArray().put(tx.uuid).put(it.name).put(it.quantity).put(it.price).put(it.totalSum)
                     })
                 }
@@ -123,4 +147,3 @@ class SheetsSyncWorker(val ctx: Context, params: WorkerParameters) : CoroutineWo
         } finally { syncLock.unlock() }
     }
 }
-

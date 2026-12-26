@@ -61,13 +61,21 @@ class MainActivity : ComponentActivity() {
         val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
             if (it) scope.launch { refreshBudget() }
         }
+        BackHandler(enabled = config) { config = false }
+        if (config) {
+            Column(Modifier.fillMaxSize().systemBarsPadding().imePadding().verticalScroll(rememberScrollState()).padding(16.dp),verticalArrangement=Arrangement.spacedBy(12.dp)) {
+                TextButton(onClick = { config = false }) { Text("← К покупкам") }
+                Config()
+            }
+            return
+        }
         LazyColumn(Modifier.fillMaxSize().systemBarsPadding().imePadding().padding(horizontal = 16.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp), contentPadding = PaddingValues(vertical = 18.dp)) {
             item {
                 Text("WhatBought", style = MaterialTheme.typography.headlineLarge)
                 Text(state.orEmpty())
                 Row {
-                    TextButton(onClick = { config = !config }) { Text(if (config) "Свернуть" else "Настройки") }
+                    TextButton(onClick = { config = !config }) { Text("Настройки") }
                     TextButton(onClick = {
                         if (settings.contains("sheet")) schedule(this@MainActivity) else config = true
                     }) { Text("Синхронизировать") }
@@ -79,13 +87,15 @@ class MainActivity : ComponentActivity() {
                     Button(onClick = { permission.launch(android.Manifest.permission.POST_NOTIFICATIONS) }) {
                         Text("Разрешить быстрые ответы")
                     }
-                if (config) Config()
+
             }
             item { Text(if (transactions.isEmpty()) "Покупок пока нет" else "Последние покупки", style = MaterialTheme.typography.titleLarge) }
             items(transactions, key = { it.uuid }) { tx ->
-                var count by remember { mutableIntStateOf(0) }
+                var lines by remember { mutableStateOf(emptyList<com.example.smartbudget.data.local.entity.ReceiptItemEntity>()) }
+                var expanded by remember { mutableStateOf(false) }
+                val count = lines.size
                 LifecycleResumeEffect(tx.status) {
-                    val job = scope.launch { count = db.receiptItemDao().getForTransaction(tx.uuid).size }
+                    val job = scope.launch { lines = db.receiptItemDao().getForTransaction(tx.uuid) }
                     onPauseOrDispose { job.cancel() }
                 }
                 Card(Modifier.fillMaxWidth()) {
@@ -94,10 +104,14 @@ class MainActivity : ComponentActivity() {
                         Text(android.text.format.DateFormat.format("dd.MM.yyyy HH:mm", Date(tx.timestamp)).toString() +
                             if (tx.status == TransactionStatus.SYNCED) " · В таблице" else " · На телефоне")
                         tx.category?.let { Text(it) }
+                        if (expanded) lines.forEach { line ->
+                            Text(line.name)
+                            Text("${line.quantity} × %.2f ₽   ·   %.2f ₽".format(line.price,line.totalSum),style=MaterialTheme.typography.bodySmall)
+                        }
                         Row(Modifier.horizontalScroll(rememberScrollState())) {
                             if (count == 0) TextButton(onClick = {
                                 startActivity(Intent(this@MainActivity, ScanActivity::class.java).putExtra("id", tx.uuid))
-                            }) { Text("Сканировать QR") } else Text("Позиций: $count")
+                            }) { Text("Сканировать QR") } else TextButton(onClick = { expanded = !expanded }) { Text(if (expanded) "Скрыть чек" else "Товары ($count)") }
                             if (tx.category == null || tx.status == TransactionStatus.SYNC_ERROR)
                                 names.forEach { name ->
                                     TextButton(onClick = { scope.launch {
@@ -114,45 +128,118 @@ class MainActivity : ComponentActivity() {
 
     @Composable
     private fun Config() {
-        var sheet by rememberSaveable { mutableStateOf(settings.getString("sheet","")!!) }
-        var range by rememberSaveable { mutableStateOf(settings.getString("range","A2:A")!!) }
-        var url by remember { mutableStateOf(settings.getString("proxy","")!!) }
-        var key by remember { mutableStateOf(settings.getString("key","")!!) }
+        var sheet by rememberSaveable { mutableStateOf("") }
+        var range by rememberSaveable { mutableStateOf("B28:B44") }
+        var create by rememberSaveable { mutableStateOf(false) }
+        var existing by rememberSaveable { mutableStateOf(false) }
+        var connected by remember { mutableStateOf(settings.getString("sheet",null)) }
+        var busy by remember { mutableStateOf(false) }
+        var note by remember { mutableStateOf("") }
+        var key by remember { mutableStateOf("") }
+        var hasKey by remember { mutableStateOf(settings.contains("receiptToken")) }
+        val scope = rememberCoroutineScope()
         val client = remember { Identity.getAuthorizationClient(this) }
-        fun info(text: String) = Toast.makeText(this, text, Toast.LENGTH_LONG).show()
-        fun connect() {
-            settings.edit().putString("sheet", sheet).putString("range",range)
-                .putString("state","Ожидание синхронизации").apply()
-            schedule(this)
+        fun finishAuth(token: String?) {
+            if (token.isNullOrEmpty()) {
+                busy = false
+                note = "Доступ Google не предоставлен"
+                return
+            }
+            busy = true
+            note = if (create) "Подготовка шаблона на Google Диске…" else "Проверка таблицы…"
+            scope.launch {
+                try {
+                    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                        connectBudget(token,create,sheet,range)
+                    }
+                    connected = settings.getString("sheet",null)
+                    note = "Таблица подключена"
+                    refreshBudget(false)
+                } catch (e: Exception) {
+                    note = when {
+                        e is IllegalArgumentException && e.message?.firstOrNull()?.let { it in 'А'..'Я' } == true -> e.message!!
+                        e.message == "HTTP 400" -> "Проверьте вкладки Сводка, Транзакции, Позиции и диапазон категорий"
+                        e.message == "HTTP 403" -> "Нет доступа. Проверьте права Google и включение Sheets API и Drive API"
+                        e.message == "HTTP 404" -> "Таблица не найдена в этом аккаунте"
+                        else -> "Не удалось подключиться. Проверьте сеть и повторите"
+                    }
+                } finally { busy = false }
+            }
         }
         val consent = rememberLauncherForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) {
-            if (it.resultCode == RESULT_OK && runCatching { client.getAuthorizationResultFromIntent(it.data).accessToken }.getOrNull() != null)
-                connect() else info("Нет доступа к таблицам")
+            finishAuth(if (it.resultCode == RESULT_OK) runCatching {
+                client.getAuthorizationResultFromIntent(it.data).accessToken
+            }.getOrNull() else null)
         }
-        Text("Google Sheets · будут отправлены все ожидающие покупки и позиции")
-        OutlinedTextField(sheet, { sheet = it.trim().substringAfter("/d/").substringBefore("/").substringBefore("?") }, label = { Text("Ссылка или ID таблицы") }, singleLine = true)
-        OutlinedTextField(range, { range = it.trim().uppercase() }, label = { Text("Категории на листе Сводка") }, singleLine = true)
-        Button(onClick = {
-            if (!sheet.matches(Regex("[a-zA-Z0-9_-]+")) || !range.matches(Regex("[A-Z]+[0-9]+:[A-Z]+[0-9]*")))
-                info("Проверьте ID и диапазон, например A2:A")
-            else client.authorize(googleRequest()).addOnSuccessListener {
-                if (it.hasResolution()) consent.launch(IntentSenderRequest.Builder(it.pendingIntent!!).build())
-                else if (it.accessToken != null) connect()
-            }.addOnFailureListener { info("Ошибка Google. Проверьте OAuth и аккаунт") }
-        }) { Text("Подключить Google Sheets") }
-        TextButton(onClick = {
-            settings.edit().remove("sheet").remove("categories").remove("state").apply()
-        }) { Text("Остановить отправку") }
-        Text("Фискальный QR будет передан через ваш прокси в сервис проверки чеков")
-        OutlinedTextField(url, { url = it.trim() }, label = { Text("HTTPS-адрес Worker") }, singleLine = true)
-        OutlinedTextField(key, { key = it.trim() }, label = { Text("Код доступа к Worker") }, singleLine = true, visualTransformation = PasswordVisualTransformation())
-        Button(onClick = {
-            if (url.isNotEmpty() && !url.startsWith("https://")) info("Нужен HTTPS")
-            else {
-                settings.edit().putString("proxy",url).putString("key",key).apply()
-                info("Настройки чеков сохранены")
+        fun authorize(newBook: Boolean) {
+            if (!newBook && runCatching { sheetId(sheet) }.isFailure) {
+                note = "Вставьте ссылку Google Таблиц или ID"
+                return
             }
-        }) { Text("Сохранить настройки чеков") }
+            create = newBook
+            busy = true
+            note = "Вход через Google…"
+            client.authorize(googleRequest(newBook)).addOnSuccessListener(this) {
+                if (it.hasResolution()) consent.launch(IntentSenderRequest.Builder(it.pendingIntent!!).build())
+                else finishAuth(it.accessToken)
+            }.addOnFailureListener(this) {
+                busy = false
+                note = "Не удалось войти. Проверьте Google Play и OAuth приложения"
+            }
+        }
+        Text("Google Таблицы",style = MaterialTheme.typography.titleLarge)
+        if (connected != null) {
+            Button(onClick = {
+                startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse("https://docs.google.com/spreadsheets/d/$connected/edit")))
+            }) { Text("Открыть таблицу") }
+            TextButton(onClick = {
+                settings.edit().remove("sheet").remove("categories").remove("state").remove("created").apply()
+                connected = null
+                note = "Отправка остановлена. Таблица осталась на Диске"
+            }) { Text("Отключить таблицу") }
+        } else {
+            Text("После подключения будут отправлены ожидающие покупки и позиции. Ранее выгруженная история не переносится.")
+            if (!existing) {
+                Text("Создадим личную копию WhatBought на вашем Диске. Доступ только к файлам приложения.")
+                Button(enabled = !busy,onClick = { authorize(true) }) {
+                    Text(if (settings.contains("pendingTemplate")) "Завершить подключение" else "Войти через Google и создать таблицу")
+                }
+                if (settings.contains("pendingTemplate")) TextButton(enabled = !busy,onClick = {
+                    settings.edit().remove("pendingTemplate").apply()
+                    note = "Ссылка сброшена. Файл на Диске не удалён"
+                }) { Text("Забыть незавершённое подключение") }
+            } else {
+                Text("Для доступа по ссылке Google запросит права на все таблицы. Используйте копию шаблона с правом редактирования.")
+                OutlinedTextField(sheet,{ sheet = it.trim() },enabled = !busy,label = { Text("Ссылка или ID таблицы") },singleLine = true)
+                OutlinedTextField(range,{ range = it.trim().uppercase() },enabled = !busy,label = { Text("Категории на листе Сводка") },singleLine = true)
+                Button(enabled = !busy,onClick = { authorize(false) }) { Text("Войти через Google и подключить") }
+            }
+            TextButton(enabled = !busy,onClick = { existing = !existing; note = "" }) {
+                Text(if (existing) "Создать новую" else "Подключить существующую таблицу")
+            }
+        }
+        if (note.isNotEmpty()) Text(note,color=MaterialTheme.colorScheme.primary)
+        HorizontalDivider()
+        Text("Чеки",style = MaterialTheme.typography.titleLarge)
+        Text("QR и личный ключ передаются напрямую на proverkacheka.com. Ключ хранится на этом телефоне в зашифрованном виде.")
+        if (hasKey) Text("Ключ сохранён")
+        else if (settings.contains("proxy")) Text("Используется ранее настроенный прокси")
+        OutlinedTextField(key,{ key = it.trim() },label = { Text(if (hasKey) "Новый ключ" else "API-ключ") },
+            singleLine = true,visualTransformation = PasswordVisualTransformation(),
+            keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = androidx.compose.ui.text.input.KeyboardType.Password))
+        Button(enabled=key.isNotBlank(),onClick = {
+            val value = key
+            scope.launch {
+                val ok = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { runCatching { saveToken(value) }.isSuccess }
+                if (ok) { key = ""; hasKey = true }
+                Toast.makeText(this@MainActivity,if (ok) "Ключ сохранён" else "Не удалось сохранить ключ",Toast.LENGTH_LONG).show()
+            }
+        }) { Text("Сохранить ключ") }
+        if (hasKey || settings.contains("proxy")) TextButton(onClick = {
+            settings.edit().remove("receiptToken").remove("receiptIv").remove("key").remove("proxy").apply()
+            key = ""
+            hasKey = false
+            Toast.makeText(this@MainActivity,"Настройки чеков удалены",Toast.LENGTH_SHORT).show()
+        }) { Text("Удалить ключ и настройки прокси") }
     }
 }
-

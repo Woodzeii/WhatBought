@@ -17,6 +17,7 @@ import org.json.JSONObject
 import kotlin.math.roundToLong
 
 fun fiscalAmount(raw: String): Long {
+    require(raw.length <= 256 && raw.matches(Regex("[a-z0-9T=&.]+")))
     val fields = raw.split("&").associate { it.substringBefore("=") to it.substringAfter("=") }
     require(fields["n"] == "1" && listOf("fn","i","fp").all { fields[it]?.matches(Regex("[0-9]+")) == true })
     require(fields["t"]?.matches(Regex("[0-9]{8}T[0-9]{4,6}")) == true)
@@ -30,9 +31,10 @@ class ScanActivity : ComponentActivity() {
         lifecycleScope.launch {
             val url = settings.getString("proxy","").orEmpty()
             val key = settings.getString("key","").orEmpty()
-            var message = "Укажите адрес и код прокси в настройках"
+            var message = "Введите API-ключ proverkacheka.com в настройках"
             try {
-                require(url.startsWith("https://") && key.isNotBlank())
+                val token = withContext(Dispatchers.IO) { readToken() }
+                require(token != null || (url.startsWith("https://") && key.isNotBlank()))
                 message = "QR не прочитан. Выберите категорию вручную"
                 val raw = GmsBarcodeScanning.getClient(this@ScanActivity).startScan().await().rawValue!!
                 val cents = fiscalAmount(raw)
@@ -41,7 +43,8 @@ class ScanActivity : ComponentActivity() {
                 require(cents == (tx.amount * 100).roundToLong())
                 message = "Чек недоступен. Выберите категорию вручную"
                 val result = withContext(Dispatchers.IO) {
-                    request(url, key, JSONObject().put("qr", raw))
+                    if (token != null) loadCheck(token,raw)
+                    else request(url, key, JSONObject().put("qr", raw))
                 }
                 require(result.getLong("totalSum") == cents)
                 val lines = result.getJSONArray("items")
@@ -60,7 +63,8 @@ class ScanActivity : ComponentActivity() {
                 }
                 refreshBudget()
                 message = "Сохранено позиций: ${items.size}"
-            } catch (_: Exception) {
+            } catch (e: Exception) {
+                if (e is ReceiptFailure) message = e.reason
                 if (!isActive) return@launch
                 startActivity(Intent(this@ScanActivity, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP))
             }
