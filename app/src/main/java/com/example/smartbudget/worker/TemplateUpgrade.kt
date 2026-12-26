@@ -57,7 +57,8 @@ suspend fun Context.upgradeTemplate(token: String) = syncLock.withLock {
     val old = settings.getString("sheet",null) ?: error("Disconnected")
     require(settings.getBoolean("created",false))
     val source = Sheets(old,token)
-    require(!source.hasRegistry()) { "Шаблон уже обновлён" }
+    val blocks = source.hasRegistry()
+    require(!source.hasStarts()) { "Шаблон уже обновлён" }
     val costs = source.raw("'Сводка'!B28:B44")
     val gains = source.raw("'Сводка'!H28:H34")
     val transactions = source.raw("'Транзакции'!A5:O")
@@ -68,7 +69,22 @@ suspend fun Context.upgradeTemplate(token: String) = syncLock.withLock {
     target.ensureGrid()
     for (range in listOf("'Сводка'!J3:J4","'Планирование'!C2"))
         target.writeRows(range,source.raw(range))
-    target.importPlans(source.raw("'Планирование'!B6:Y317"))
+    if (blocks) {
+        val history = source.raw("'Категории'!A2:E501")
+        target.writeRows("'Категории'!A2",history)
+        val amounts = source.raw("'Планирование'!C6:F6869")
+        val flat = JSONArray()
+        for (month in 0..311) {
+            val record = JSONArray()
+            for (index in 0..23) {
+                val line = planRow(month) - 6 + 2 + (index % 17)
+                val col = if (index < 17) 0 else 3
+                record.put(amounts.optJSONArray(line)?.opt(col) ?: JSONObject.NULL)
+            }
+            flat.put(record)
+        }
+        target.importPlans(flat)
+    } else target.importPlans(source.raw("'Планирование'!B6:Y317"))
     fun labels(rows: JSONArray, count: Int) = List(count) { rows.optJSONArray(it)?.optString(0).orEmpty() }
     val expenseNames = labels(costs,17)
     val incomeNames = labels(gains,7)
@@ -88,7 +104,7 @@ suspend fun Context.upgradeTemplate(token: String) = syncLock.withLock {
     check(settings.getString("sheet",null)==old)
     val total = target.raw("'Сводка'!E26").optJSONArray(0)?.opt(0)
     require(total is Number) { "Проверьте даты и суммы. Исходная таблица сохранена" }
-    settings.edit().putString("sheet",id).putBoolean("registry",true).putString("range","B28:B44")
+    settings.edit().putString("sheet",id).putBoolean("registry",true).putBoolean("monthlyStarts",true).putString("range","B28:B44")
         .putString("state","Шаблон обновлён · исходная таблица сохранена").commit()
     schedule(this)
 }
@@ -160,3 +176,4 @@ fun Sheets.ensureGrid() {
     request("https://sheets.googleapis.com/v4/spreadsheets/$id:batchUpdate",token,
         JSONObject().put("requests",changes))
 }
+fun Sheets.hasStarts() = read("'Планирование'!E23").firstOrNull()?.optString(0) == "Задать старт"

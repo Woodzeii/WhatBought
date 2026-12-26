@@ -48,7 +48,7 @@ suspend fun Context.refreshBudget(enqueue: Boolean = true) = lock.withLock {
         style.addLine("[$time] %.2f ₽".format(it.amount))
     }
     val n = NotificationCompat.Builder(this, "expenses")
-        .setSmallIcon(android.R.drawable.ic_menu_agenda)
+        .setSmallIcon(com.example.smartbudget.R.drawable.ic_bag)
         .setSilent(true).setOnlyAlertOnce(true)
         .setVisibility(NotificationCompat.VISIBILITY_SECRET)
         .setTimeoutAfter((midnight(1) - System.currentTimeMillis()).coerceAtLeast(1))
@@ -78,4 +78,3 @@ class PickReceiver : BroadcastReceiver() {
         }
     }
 }
-

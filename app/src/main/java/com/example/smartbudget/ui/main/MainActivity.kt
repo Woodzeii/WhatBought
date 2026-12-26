@@ -59,7 +59,12 @@ class MainActivity : ComponentActivity() {
                     val channel = manager.getNotificationChannel(id)
                     if (channel?.importance == NotificationManager.IMPORTANCE_NONE) append("\nОтключён канал «${channel.name}»")
                 }
-                for (name in listOf("Mir Pay","Сбер")) append("\n$name · " + settings.getString(name,"нет событий"))
+                for (name in listOf("Mir Pay","Сбер")) {
+                    val last = settings.getString("last_$name",null)
+                    val recent = settings.getString(name,"нет событий")
+                    append("\n$name · $recent")
+                    if (last != null && recent != last) append("\nПоследнее распознавание · $last")
+                }
             }
         }
         LifecycleResumeEffect(Unit) {
@@ -267,7 +272,7 @@ class MainActivity : ComponentActivity() {
             Button(onClick = {
                 startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse("https://docs.google.com/spreadsheets/d/$connected/edit")))
             }) { Text("Открыть таблицу") }
-            if (settings.getBoolean("created",false) && !settings.getBoolean("registry",false)) {
+            if (settings.getBoolean("created",false) && !settings.getBoolean("monthlyStarts",false)) {
                 Text("Обновление создаст копию на Диске и переключит отправку в неё. Переносим значения операций, позиций, плана и категорий. Свои формулы и дополнительные листы останутся в оригинале.")
                 Button(enabled = !busy,onClick = { authorize(true,true) }) { Text("Обновить шаблон в копии") }
             } else if (settings.getBoolean("registry",false)) {
@@ -275,7 +280,7 @@ class MainActivity : ComponentActivity() {
             }
             TextButton(onClick = {
                 if (busy) return@TextButton
-                settings.edit().remove("registry").remove("sheet").remove("incomeNames").remove("categories").remove("state").remove("created").apply()
+                settings.edit().remove("monthlyStarts").remove("registry").remove("sheet").remove("incomeNames").remove("categories").remove("state").remove("created").apply()
                 connected = null
                 note = "Отправка остановлена. Таблица осталась на Диске"
             }) { Text("Отключить таблицу") }

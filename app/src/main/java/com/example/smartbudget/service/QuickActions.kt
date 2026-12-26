@@ -2,6 +2,8 @@ package com.example.smartbudget.service
 
 import android.app.*
 import android.content.*
+import android.widget.RemoteViews
+import com.example.smartbudget.R
 import androidx.core.app.NotificationCompat
 import com.example.smartbudget.ui.main.QuickEntryActivity
 
@@ -20,15 +22,20 @@ fun Context.showQuickActions() {
         val intent = Intent(this,QuickEntryActivity::class.java).setAction(mode)
         return PendingIntent.getActivity(this,0,intent,PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
     }
+    fun controls() = RemoteViews(packageName,R.layout.quick_actions).apply {
+        setOnClickPendingIntent(R.id.expense,open("expense"))
+        setOnClickPendingIntent(R.id.income,open("income"))
+        setOnClickPendingIntent(R.id.qr,open("qr"))
+    }
     val panel = NotificationCompat.Builder(this,QUICK)
-        .setSmallIcon(android.R.drawable.ic_menu_add)
+        .setSmallIcon(R.drawable.ic_bag)
         .setOngoing(true).setOnlyAlertOnce(true).setSilent(true).setShowWhen(false)
         .setContentTitle("WhatBought · Добавить операцию")
         .setContentText("Расход, доход или сканирование чека")
         .setContentIntent(open("expense"))
-        .addAction(0,"Расход",open("expense"))
-        .addAction(0,"Доход",open("income"))
-        .addAction(0,"QR-чек",open("qr"))
+        .setStyle(NotificationCompat.DecoratedCustomViewStyle())
+        .setCustomContentView(controls())
+        .setCustomBigContentView(controls())
         .build()
     try { manager.notify(18,panel) } catch (_: SecurityException) { }
 }

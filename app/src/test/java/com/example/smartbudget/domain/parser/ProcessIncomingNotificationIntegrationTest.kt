@@ -181,6 +181,29 @@ class ProcessIncomingNotificationIntegrationTest {
         org.junit.Assert.assertNull(parser.parsePayment("not.a.bank",mir,stamp))
     }
 
+    @Test
+    fun compactPaymentFormatsAndManualMatches() = runBlocking {
+        val parser = NotificationParserManager()
+        val push = Notification().apply {
+            extras = android.os.Bundle().apply {
+                putCharSequence(Notification.EXTRA_TITLE,"СберБанк")
+                putCharSequence(Notification.EXTRA_TEXT,"Покупка Магазин 123,45 руб. — Баланс: 500 ₽")
+            }
+        }
+        val sber = requireNotNull(parser.parsePayment("ru.sberbankmobile",push,100))
+        assertEquals(123.45,sber.amount,0.001)
+        push.extras.putCharSequence(Notification.EXTRA_TITLE,"Mir Pay")
+        push.extras.putCharSequence(Notification.EXTRA_TEXT,"Сумма 123,45 ₽. 26.12.2026, 18:23. Карта Mir •• 1234")
+        assertEquals(123.45,requireNotNull(parser.parsePayment("ru.nspk.mirpay",push,100)).amount,0.001)
+        push.extras.putCharSequence(Notification.EXTRA_TITLE,"Возврат")
+        org.junit.Assert.assertNull(parser.parsePayment("ru.nspk.mirpay",push,100))
+        val dao = database.transactionDao()
+        dao.insert(com.example.smartbudget.data.local.entity.TransactionEntity(
+            amount=123.45,timestamp=100L,sources="MANUAL_EXPENSE",notificationId=9))
+        org.junit.Assert.assertTrue(dao.hasManual(123.45,0,200))
+        org.junit.Assert.assertFalse(dao.hasManual(123.45,201,300))
+    }
+
     @After
     fun closeDatabase() {
         database.close()

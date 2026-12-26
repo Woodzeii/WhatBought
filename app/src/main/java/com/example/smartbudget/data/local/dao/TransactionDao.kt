@@ -13,6 +13,9 @@ import kotlinx.coroutines.flow.Flow
 
 @Dao
 interface TransactionDao {
+    @Query("SELECT EXISTS(SELECT 1 FROM transactions WHERE sources='MANUAL_EXPENSE' AND status!='DELETE_PENDING' AND amount=:amount AND timestamp BETWEEN :start AND :end)")
+    suspend fun hasManual(amount: Double,start: Long,end: Long): Boolean
+
     @Query("UPDATE transactions SET status='DELETE_PENDING' WHERE uuid=:id")
     suspend fun queueDeletion(id: String)
 
