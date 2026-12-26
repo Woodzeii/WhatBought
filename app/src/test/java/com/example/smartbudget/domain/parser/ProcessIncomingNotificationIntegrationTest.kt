@@ -24,6 +24,36 @@ import org.robolectric.annotation.Config
 class ProcessIncomingNotificationIntegrationTest {
     private lateinit var database: AppDatabase
 
+    @Test
+    fun previewTrayTwice() {
+        val stamp = java.time.LocalDateTime.of(2026,1,5,12,0)
+            .atZone(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli()
+        fun entry(pkg:String, title:String, body:String, id:Int): android.service.notification.StatusBarNotification {
+            val n = Notification()
+            n.extras = android.os.Bundle().apply {
+                putCharSequence(Notification.EXTRA_TITLE,title)
+                putCharSequence(Notification.EXTRA_TEXT,body)
+            }
+            return android.service.notification.StatusBarNotification(pkg,pkg,id,null,1000,1,0,n,
+                android.os.Process.myUserHandle(),stamp)
+        }
+        val tray = listOf(
+            entry("ru.nspk.mirpay","Оплата покупки","Сумма 123,45 ₽. 05.01.2026, 12:00. Карта Mir • • • • 3210",1),
+            entry("ru.sberbankmobile","Покупка Магазин","123,45 ₽ — Баланс: 15 000,00 ₽ Счёт карты МИР • • 4321",2),
+            entry("ru.sberbankmobile","Перевод Банк","10 ₽ — Баланс: 14 990,00 ₽",3),
+            entry("ru.nspk.mirpay","Mir Pay","Оплата покупки\nСумма 222,33 ₽. 05.01.2026, 11:53. Карта Mir • • • • 4545",4),
+            entry("other","Покупка","10 ₽",5)
+        )
+        repeat(2) {
+            val result = com.example.smartbudget.service.previewPayments(tray,NotificationParserManager())
+            assertEquals(4,result.size)
+            assertEquals(2,result.count { "123,45" in it && "Возможно" in it })
+            assertEquals(true,result[1].contains("Магазин"))
+            assertEquals(true,result[2].contains("Перевод"))
+            assertEquals(true,result[3].contains("222,33"))
+        }
+    }
+
     @Before
     fun createDatabase() {
         database = Room.inMemoryDatabaseBuilder(
@@ -217,7 +247,7 @@ class ProcessIncomingNotificationIntegrationTest {
                 parserManager.parse(
                     packageName = "ru.nspk.mirpay",
                     title = "Оплата покупки",
-                    text = "Сумма 591,92 ₽. 12.12.2026, 15:29. Карта Mir • • • • 9669",
+                    text = "Сумма 591,92 ₽. 12.12.2026, 15:29. Карта Mir • • • • 3210",
                     postTime = 1L
                 )
             )
@@ -225,7 +255,7 @@ class ProcessIncomingNotificationIntegrationTest {
                 parserManager.parse(
                     packageName = "ru.sberbankmobile",
                     title = "Покупка Магнит",
-                    text = "591,92 ₽ — Баланс: 8 975,21 ₽ Счёт карты МИР • • 8402",
+                    text = "591,92 ₽ — Баланс: 8 975,21 ₽ Счёт карты МИР • • 4321",
                     postTime = mirEvent.timestamp + 30_000L
                 )
             )

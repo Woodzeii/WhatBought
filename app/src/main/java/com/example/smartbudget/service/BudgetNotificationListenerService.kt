@@ -14,8 +14,8 @@ import kotlinx.coroutines.*
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
-private val whitespace = Regex("[\\s\\u00a0\\u202f]+")
-private fun CharSequence.clean() = toString().replace(Regex("[\\u200b-\\u200f\\ufeff]"),"")
+private val whitespace = Regex("[\\p{Z}\\s\\u00a0\\u202f]+")
+internal fun CharSequence.clean() = toString().replace(Regex("[\\u200b-\\u200f\\ufeff\u202a-\u202e\u2066-\u2069]"),"")
     .replace(whitespace," ").trim()
 
 internal fun NotificationParserManager.parsePayment(pkg: String, n: Notification, posted: Long)
@@ -24,20 +24,24 @@ internal fun NotificationParserManager.parsePayment(pkg: String, n: Notification
     val titles = listOfNotNull(data.getCharSequence(Notification.EXTRA_TITLE),
         data.getCharSequence(Notification.EXTRA_TITLE_BIG)).map { it.clean() }.distinct()
     val content = buildList {
-        data.getCharSequence(Notification.EXTRA_SUB_TEXT)?.let { add(it.toString()) }
+        data.getCharSequence(Notification.EXTRA_TEXT)?.let { add(it.toString()) }
+        data.getCharSequence(Notification.EXTRA_INFO_TEXT)?.let { add(it.toString()) }
         data.getCharSequence(Notification.EXTRA_SUMMARY_TEXT)?.let { add(it.toString()) }
         data.getCharSequence(Notification.EXTRA_BIG_TEXT)?.let { add(it.toString()) }
         data.getCharSequenceArray(Notification.EXTRA_TEXT_LINES)?.let { add(it.joinToString("\n")) }
-        data.getCharSequence(Notification.EXTRA_TEXT)?.let { add(it.toString()) }
+        data.getCharSequence(Notification.EXTRA_SUB_TEXT)?.let { add(it.toString()) }
         data.getParcelableArray(Notification.EXTRA_MESSAGES)?.lastOrNull()?.let { message ->
             (message as? android.os.Bundle)?.getCharSequence("text")?.let { add(it.toString()) }
         }
     }
-    for (body in (content + titles).distinct()) {
+    if ((titles + content).any { excluded.containsMatchIn(it.clean()) }) return null
+    val candidates = (titles + content.flatMap { it.lines() }.map { it.clean() })
+        .filter { it.isNotBlank() }.distinct()
+    for (body in (content + candidates).distinct()) {
         val lines = body.lines().map { it.clean() }.filter { it.isNotBlank() }
         val text = body.clean()
         val normalized = text.replace(Regex("""(?i)(?<=\d) *(?:руб(?:лей|ля)?\.?|р\.|RUB)(?= |$|[.,—])"""), " ₽")
-        for (title in titles) parse(pkg,title,normalized,posted)?.let { return it }
+        for (title in candidates.filter { !it.contains("₽") }) parse(pkg,title,normalized,posted)?.let { return it }
         if (pkg == "ru.nspk.mirpay" &&
             normalized.contains(Regex("""(?i)Сумма +[\d ,.]+₽""")) &&
             normalized.contains(Regex("""(?i)Карта +Mir\b""")) &&
@@ -61,30 +65,36 @@ class BudgetNotificationListenerService : NotificationListenerService() {
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val serial = Mutex()
     companion object {
-        @Volatile var connected = false
-            private set
+        @Volatile private var current: BudgetNotificationListenerService? = null
+        val connected get() = current != null
+
+        fun inspectActive(): List<String> {
+            val service = current ?: return listOf("Служба отключена. Проверьте доступ к уведомлениям.")
+            val active = try { service.activeNotifications } catch (_: SecurityException) { null }
+                ?: return listOf("Нет доступа к шторке. Проверьте разрешение и повторите.")
+            return previewPayments(active.toList(), service.notificationParserManager)
+        }
     }
 
     override fun onListenerConnected() {
         super.onListenerConnected()
-        connected = true
+        current = this
         settings.edit().putBoolean("listenerLive",true).apply()
         showQuickActions()
-        val active = try { activeNotifications.orEmpty() } catch (_: SecurityException) { emptyArray() }
-        active.filter { it.postTime >= midnight() }.sortedBy { it.postTime }.forEach { accept(it,true) }
+        // Existing notifications are available for read-only inspection on demand.
         serviceScope.launch { refreshBudget(false) }
     }
 
     override fun onListenerDisconnected() {
-        connected = false
+        if (current === this) current = null
         settings.edit().putBoolean("listenerLive",false).apply()
         super.onListenerDisconnected()
         try { requestRebind(ComponentName(this,javaClass)) } catch (_: SecurityException) { }
     }
 
-    override fun onNotificationPosted(sbn: StatusBarNotification) = accept(sbn,false)
+    override fun onNotificationPosted(sbn: StatusBarNotification) = accept(sbn)
 
-    private fun accept(sbn: StatusBarNotification, replay: Boolean) {
+    private fun accept(sbn: StatusBarNotification) {
         val provider = when (sbn.packageName) {
             "ru.nspk.mirpay" -> "Mir Pay"
             "ru.sberbankmobile" -> "Сбер"
@@ -102,10 +112,7 @@ class BudgetNotificationListenerService : NotificationListenerService() {
                 try {
                     val event = notificationParserManager.parsePayment(sbn.packageName,sbn.notification,sbn.postTime)
                     if (event == null) {
-                        val extras = sbn.notification.extras
-                        val readable = listOf(Notification.EXTRA_TITLE, Notification.EXTRA_TEXT, Notification.EXTRA_BIG_TEXT,
-                            Notification.EXTRA_TITLE_BIG).any { !extras?.getCharSequence(it).isNullOrBlank() }
-                        report(if (readable) "формат покупки не распознан" else "нет доступного текста")
+                        report(reason(sbn.notification))
                         return@withLock
                     }
                     val seen = getSharedPreferences("payment_events",MODE_PRIVATE)
@@ -120,17 +127,12 @@ class BudgetNotificationListenerService : NotificationListenerService() {
                     val manual = db.transactionDao().hasManual(event.amount,
                         event.timestamp-180000,
                         event.timestamp+180000)
-                    val existing = replay && db.transactionDao()
-                        .findCandidateForEnrichment(event.amount,event.timestamp-60000,event.timestamp+60000)
-                        .any { event.source.name in it.sources.split(",") &&
-                            (event.cardLast4 == null || it.cardLast4 == null || event.cardLast4 == it.cardLast4) }
-                    if (!existing && !manual) processIncomingNotification(event)
+                    if (!manual) processIncomingNotification(event)
                     val editor = seen.edit()
                     seen.all.forEach { (k,v) -> if (v is Long && v < midnight(-2)) editor.remove(k) }
                     editor.putLong(key,sbn.postTime).apply()
                     refreshBudget()
                     report(when {
-                        existing -> "уже в истории"
                         manual -> "совпала сумма ручной записи · пропущено"
                         else -> "покупка распознана"
                     },true)
@@ -144,7 +146,7 @@ class BudgetNotificationListenerService : NotificationListenerService() {
     }
 
     override fun onDestroy() {
-        connected = false
+        if (current === this) current = null
         serviceScope.cancel()
         super.onDestroy()
     }
