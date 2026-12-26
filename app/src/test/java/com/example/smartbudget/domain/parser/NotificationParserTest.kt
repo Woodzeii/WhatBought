@@ -16,7 +16,7 @@ class NotificationParserTest {
     fun mirPayParsesAmountWithKopecksAndTimestamp() {
         val result = requireNotNull(
             mirParser.parse(
-                packageName = "com.nspk.mirpay",
+                packageName = "ru.nspk.mirpay",
                 title = "Оплата покупки",
                 text = "Сумма 309,95 ₽. 12.12.2026, 15:29. Карта Mir • • • • 9943",
                 postTime = 1L
@@ -33,7 +33,7 @@ class NotificationParserTest {
     fun mirPayParsesWholeAmountAndTokenCard() {
         val result = requireNotNull(
             mirParser.parse(
-                packageName = "com.nspk.mirpay",
+                packageName = "ru.nspk.mirpay",
                 title = "Оплата покупки",
                 text = "Сумма 42 ₽. 11.12.2026, 22:50. Карта Mir • • • • 9669",
                 postTime = 1L
@@ -48,7 +48,7 @@ class NotificationParserTest {
     @Test
     fun mirPayFallsBackToNotificationPostTimeForInvalidDate() {
         val result = mirParser.parse(
-            packageName = "com.nspk.mirpay",
+            packageName = "ru.nspk.mirpay",
             title = "Оплата покупки",
             text = "Сумма 42 ₽. 31.02.2026, 22:50. Карта Mir • • 9669",
             postTime = 1234L
