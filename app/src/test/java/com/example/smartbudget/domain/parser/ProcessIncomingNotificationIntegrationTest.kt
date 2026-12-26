@@ -1,6 +1,8 @@
 package com.example.smartbudget.domain.parser
 
 import android.app.Application
+import android.app.Notification
+import com.example.smartbudget.service.parsePayment
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import android.content.Context
@@ -148,6 +150,37 @@ class ProcessIncomingNotificationIntegrationTest {
         org.junit.Assert.assertNull(dao.lookup(tx.uuid))
     }
 
+    @Test
+    fun expandedSberAndMirPayProduceTwoPurchasesForThreeNotifications() = runBlocking {
+        val parser = NotificationParserManager()
+        val useCase = ProcessIncomingNotificationUseCase(TransactionRepositoryImpl(database,database.transactionDao()))
+        val stamp = java.time.LocalDateTime.of(2026,12,26,18,23).atZone(java.time.ZoneId.systemDefault())
+            .toInstant().toEpochMilli()
+        val sber = Notification().apply {
+            extras = android.os.Bundle().apply {
+                putCharSequence(Notification.EXTRA_TITLE_BIG,"Покупка\u00a0Магазин")
+                putCharSequence(Notification.EXTRA_BIG_TEXT,"250,99\u202f₽ — Баланс: 1 800,00 ₽\nСчёт карты МИР •• 1234")
+            }
+        }
+        val mir = Notification().apply {
+            extras = android.os.Bundle().apply {
+                putCharSequence(Notification.EXTRA_TITLE,"Оплата покупки")
+                putCharSequenceArray(Notification.EXTRA_TEXT_LINES,arrayOf<CharSequence>(
+                    "Сумма 250,99 ₽. 26.12.2026, 18:23.","Карта Mir • • • • 4321"))
+            }
+        }
+        useCase(requireNotNull(parser.parsePayment("ru.sberbankmobile",sber,stamp+15000)))
+        useCase(requireNotNull(parser.parsePayment("ru.nspk.mirpay",mir,stamp)))
+        mir.extras.remove(Notification.EXTRA_TEXT_LINES)
+        mir.extras.putCharSequence(Notification.EXTRA_TEXT,"Сумма 100,10 ₽. 26.12.2026, 18:16.")
+        useCase(requireNotNull(parser.parsePayment("ru.nspk.mirpay",mir,stamp-420000)))
+        val rows = database.transactionDao().observeActiveUnprocessed().first()
+        assertEquals(2,rows.size)
+        assertEquals("Магазин",rows.first().merchant)
+        assertEquals(250.99,rows.first().amount,0.001)
+        org.junit.Assert.assertNull(parser.parsePayment("not.a.bank",mir,stamp))
+    }
+
     @After
     fun closeDatabase() {
         database.close()
@@ -159,7 +192,7 @@ class ProcessIncomingNotificationIntegrationTest {
             val parserManager = NotificationParserManager()
             val mirEvent = requireNotNull(
                 parserManager.parse(
-                    packageName = "com.nspk.mirpay",
+                    packageName = "ru.nspk.mirpay",
                     title = "Оплата покупки",
                     text = "Сумма 591,92 ₽. 12.12.2026, 15:29. Карта Mir • • • • 9669",
                     postTime = 1L

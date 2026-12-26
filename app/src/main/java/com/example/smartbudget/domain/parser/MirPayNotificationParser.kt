@@ -53,7 +53,7 @@ class MirPayNotificationParser : NotificationParser {
     }
 
     private companion object {
-        const val PACKAGE_NAME = "com.nspk.mirpay"
+        const val PACKAGE_NAME = "ru.nspk.mirpay"
         const val PURCHASE_TITLE = "Оплата покупки"
         val AMOUNT_REGEX = Regex(
             """Сумма\s+([0-9][0-9\s\u00A0\u202F]*(?:[,.][0-9]+)?)\s*₽""",

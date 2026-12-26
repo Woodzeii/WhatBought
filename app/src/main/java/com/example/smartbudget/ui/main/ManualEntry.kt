@@ -39,10 +39,10 @@ fun Context.incomes() = settings.getString("incomeNames",null)?.lines()?.filter 
     ?.takeIf { it.isNotEmpty() } ?: listOf("Зарплата","Стипендия","Подработка","Кешбэк","Подарки","Проценты","Прочие доходы")
 
 @Composable
-fun ManualEntry(edit: Transaction? = null, close: () -> Unit) {
+fun ManualEntry(edit: Transaction? = null, initialMode: String? = null, close: () -> Unit) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
-    var income by rememberSaveable { mutableStateOf(edit?.sources == MANUAL_INCOME) }
+    var income by rememberSaveable { mutableStateOf(edit?.sources == MANUAL_INCOME || initialMode == "income") }
     var qr by rememberSaveable { mutableStateOf<String?>(null) }
     val keyboard = LocalSoftwareKeyboardController.current
     var amount by rememberSaveable { mutableStateOf(edit?.amount?.let { "%.2f".format(java.util.Locale.US,it) }.orEmpty()) }
@@ -55,6 +55,29 @@ fun ManualEntry(edit: Transaction? = null, close: () -> Unit) {
     val time = Instant.ofEpochMilli(timestamp).atZone(ZoneId.systemDefault())
     val id = edit?.uuid ?: rememberSaveable { UUID.randomUUID().toString() }
     val names = if (income) ctx.incomes() else ctx.categories()
+    fun scanReceipt() {
+        keyboard?.hide()
+        saving=true
+        error=""
+        scope.launch {
+            try {
+                val raw = GmsBarcodeScanning.getClient(ctx).startScan().await().rawValue!!
+                val cents = fiscalAmount(raw)
+                timestamp = fiscalTime(raw)
+                amount = java.math.BigDecimal.valueOf(cents,2).toPlainString()
+                qr=raw
+            } catch (_: Exception) {
+                error="Сканирование отменено или QR не распознан"
+            } finally { saving=false }
+        }
+    }
+    var autoScan by rememberSaveable { mutableStateOf(initialMode == "qr") }
+    LaunchedEffect(Unit) {
+        if (autoScan) {
+            autoScan = false
+            scanReceipt()
+        }
+    }
     if (menu) {
         val maxHeight = (LocalConfiguration.current.screenHeightDp * 0.48f).dp
         AlertDialog(onDismissRequest={ menu=false },title={ Text("Категория") },
@@ -87,20 +110,7 @@ fun ManualEntry(edit: Transaction? = null, close: () -> Unit) {
                 }
                 if (!income && edit == null) {
                     if (qr == null) OutlinedButton(enabled=!saving,modifier=Modifier.fillMaxWidth(),onClick={
-                        keyboard?.hide()
-                        saving=true
-                        error=""
-                        scope.launch {
-                            try {
-                                val raw = GmsBarcodeScanning.getClient(ctx).startScan().await().rawValue!!
-                                val cents = fiscalAmount(raw)
-                                timestamp = fiscalTime(raw)
-                                amount = java.math.BigDecimal.valueOf(cents,2).toPlainString()
-                                qr=raw
-                            } catch (_: Exception) {
-                                error="Сканирование отменено или QR не распознан"
-                            } finally { saving=false }
-                        }
+                        scanReceipt()
                     }) { Text("Сканировать чек") }
                     else TextButton(enabled=!saving,onClick={ qr=null; error="" }) {
                         Text("Убрать чек и оставить сумму")

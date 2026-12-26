@@ -45,21 +45,50 @@ class MainActivity : ComponentActivity() {
         var state by remember { mutableStateOf(settings.getString("state", "Sheets не подключены")) }
         var config by rememberSaveable { mutableStateOf(false) }
         var enabled by remember { mutableStateOf(false) }
+        var allowed by remember { mutableStateOf(false) }
+        var quick by remember { mutableStateOf(settings.getBoolean(QUICK,true)) }
+        var diagnostics by remember { mutableStateOf("") }
+        fun readStatus() {
+            val manager = getSystemService(NotificationManager::class.java)
+            allowed = manager.areNotificationsEnabled()
+            val active = BudgetNotificationListenerService.connected
+            diagnostics = buildString {
+                append(if (active) "Чтение подключено" else "Нет подключения к уведомлениям")
+                if (!allowed) append(" · Показ отключён")
+                for (id in listOf("expenses",QUICK)) {
+                    val channel = manager.getNotificationChannel(id)
+                    if (channel?.importance == NotificationManager.IMPORTANCE_NONE) append("\nОтключён канал «${channel.name}»")
+                }
+                for (name in listOf("Mir Pay","Сбер")) append("\n$name · " + settings.getString(name,"нет событий"))
+            }
+        }
         LifecycleResumeEffect(Unit) {
+            readStatus()
+            showQuickActions()
             enabled = getSystemService(NotificationManager::class.java).isNotificationListenerAccessGranted(
                 ComponentName(this@MainActivity, BudgetNotificationListenerService::class.java))
+            if (enabled && !BudgetNotificationListenerService.connected) {
+                runCatching { android.service.notification.NotificationListenerService.requestRebind(
+                    ComponentName(this@MainActivity,BudgetNotificationListenerService::class.java)) }
+            }
+            if (allowed) scope.launch { refreshBudget(false) }
             onPauseOrDispose { }
         }
         DisposableEffect(Unit) {
             val listener = SharedPreferences.OnSharedPreferenceChangeListener { prefs, _ ->
                 state = prefs.getString("state","Sheets не подключены")
                 names = categories()
+                readStatus()
             }
             settings.registerOnSharedPreferenceChangeListener(listener)
             onDispose { settings.unregisterOnSharedPreferenceChangeListener(listener) }
         }
         val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
-            if (it) scope.launch { refreshBudget() }
+            readStatus()
+            if (it) {
+                showQuickActions()
+                scope.launch { refreshBudget() }
+            }
         }
         var manual by rememberSaveable { mutableStateOf(false) }
         var editing by rememberSaveable { mutableStateOf<String?>(null) }
@@ -87,6 +116,22 @@ class MainActivity : ComponentActivity() {
         if (config) {
             Column(Modifier.fillMaxSize().systemBarsPadding().imePadding().verticalScroll(rememberScrollState()).padding(16.dp),verticalArrangement=Arrangement.spacedBy(12.dp)) {
                 TextButton(onClick = { config = false }) { Text("← К покупкам") }
+                Text("Уведомления",style=MaterialTheme.typography.titleLarge)
+                Row(verticalAlignment=androidx.compose.ui.Alignment.CenterVertically) {
+                    Text("Быстрый ввод в шторке",modifier=Modifier.weight(1f))
+                    Switch(checked=quick,onCheckedChange={
+                        quick=it
+                        settings.edit().putBoolean(QUICK,it).apply()
+                        showQuickActions()
+                    })
+                }
+                Text(diagnostics,style=MaterialTheme.typography.bodyMedium)
+                TextButton(onClick={ startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)) }) {
+                    Text("Доступ к уведомлениям")
+                }
+                TextButton(onClick={ startActivity(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                    .putExtra(Settings.EXTRA_APP_PACKAGE,packageName)) }) { Text("Показ и каналы уведомлений") }
+                HorizontalDivider()
                 Config()
             }
             return
@@ -106,7 +151,7 @@ class MainActivity : ComponentActivity() {
                 if (!enabled) Button(onClick = { startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)) }) {
                     Text("Включить чтение уведомлений")
                 }
-                if (Build.VERSION.SDK_INT >= 33 && !getSystemService(NotificationManager::class.java).areNotificationsEnabled())
+                if (Build.VERSION.SDK_INT >= 33 && !allowed)
                     Button(onClick = { permission.launch(android.Manifest.permission.POST_NOTIFICATIONS) }) {
                         Text("Разрешить быстрые ответы")
                     }
