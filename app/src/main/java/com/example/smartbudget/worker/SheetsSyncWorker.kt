@@ -82,8 +82,9 @@ class Sheets(val id: String, val token: String) {
         request("https://sheets.googleapis.com/v4/spreadsheets/$id:batchUpdate",token,
             JSONObject().put("requests",requests))
     }
-    fun pick(row: Int, name: String) {
-        val data = JSONObject().put("range", "'Транзакции'!E$row").put("values", JSONArray().put(JSONArray().put(name)))
+    fun pick(row: Int, name: String, income: Boolean) {
+        val col = if (income) "J" else "E"
+        val data = JSONObject().put("range", "'Транзакции'!$col$row").put("values", JSONArray().put(JSONArray().put(name)))
         request(base + ":batchUpdate", token, JSONObject().put("valueInputOption","RAW").put("data", JSONArray().put(data)))
     }
 }
@@ -102,7 +103,11 @@ class SheetsSyncWorker(val ctx: Context, params: WorkerParameters) : CoroutineWo
             val slots = sheets.read("'Сводка'!" + prefs.getString("range","B28:B44"))
                 .map { it.optString(0).trim() }
             val names = slots.filter { it.isNotEmpty() }.distinct()
-            val aliases = if (prefs.getBoolean("registry",false)) sheets.rememberLabels(slots) else emptyMap()
+            val gains = sheets.read("'Сводка'!H28:H34").map { it.optString(0).trim() }
+            val (aliases,incomeAliases) = if (prefs.getBoolean("registry",false)) sheets.rememberLabels(slots,gains)
+                else emptyMap<String,String>() to emptyMap<String,String>()
+            if (prefs.getString("sheet", null) != id) return@withContext Result.success()
+            prefs.edit().putString("incomeNames",gains.joinToString("\n")).apply()
             require(names.isNotEmpty())
             if (prefs.getString("sheet", null) != id) return@withContext Result.success()
             if (names != ctx.categories()) {
@@ -115,8 +120,9 @@ class SheetsSyncWorker(val ctx: Context, params: WorkerParameters) : CoroutineWo
             var invalid = 0
             for (tx in pending) {
                 if (prefs.getString("sheet", null) != id) break
-                val label = tx.category?.let { aliases[it.lowercase()] ?: it }
-                if (label != null && label !in names) {
+                val income = tx.sources == com.example.smartbudget.ui.main.MANUAL_INCOME
+                val label = tx.category?.let { (if (income) incomeAliases else aliases)[it.lowercase()] ?: it }
+                if (label != null && label !in (if (income) gains else names)) {
                     dao.updateStatus(tx.uuid, com.example.smartbudget.domain.model.TransactionStatus.SYNC_ERROR)
                     invalid++
                     continue
@@ -125,11 +131,10 @@ class SheetsSyncWorker(val ctx: Context, params: WorkerParameters) : CoroutineWo
                 if (index < 0) {
                     val date = Instant.ofEpochMilli(tx.timestamp).atZone(ZoneId.systemDefault())
                         .format(DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss"))
-                    val row = JSONArray().put(date).put(tx.amount).put(tx.merchant.orEmpty()).put(label.orEmpty())
-                    row.put(13, tx.uuid)
+                    val row = syncRow(income,date,tx.amount,tx.merchant.orEmpty(),label.orEmpty(),tx.uuid)
                     sheets.append("Транзакции", listOf(row))
-                } else if (label != null && rows[index].optString(3).isBlank()) {
-                    sheets.pick(index + 1, label)
+                } else if (label != null && rows[index].optString(if (income) 8 else 3).isBlank()) {
+                    sheets.pick(index + 1, label,income)
                 }
                 if (prefs.getString("sheet", null) != id) break
                 val items = ctx.db.receiptItemDao().getForTransaction(tx.uuid)
@@ -150,4 +155,10 @@ class SheetsSyncWorker(val ctx: Context, params: WorkerParameters) : CoroutineWo
             if (e is IOException && runAttemptCount < 4) Result.retry() else Result.success()
         } finally { syncLock.unlock() }
     }
+}
+fun syncRow(income: Boolean, date: String, amount: Double, description: String, category: String, id: String): JSONArray {
+    // Relative to B:O. Each manual income owns its own row and UUID.
+    val row = JSONArray().put(if (income) 5 else 0,date)
+    row.put(amount).put(description).put(category)
+    return row.put(13,id)
 }

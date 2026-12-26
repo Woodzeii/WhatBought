@@ -94,6 +94,25 @@ class ProcessIncomingNotificationIntegrationTest {
         assertEquals(22, starts.sorted().zipWithNext().minOf { it.second - it.first })
     }
 
+    @Test
+    fun manualOperationsUseSeparateColumnsAndNeverMergeWithBankAlerts() = runBlocking {
+        assertEquals(1234.56,com.example.smartbudget.ui.main.manualAmount("1 234,56")!!,0.001)
+        for (invalid in listOf("-5","0","2,123","1.2.3")) {
+            org.junit.Assert.assertNull(com.example.smartbudget.ui.main.manualAmount(invalid))
+        }
+        for (income in listOf(false,true)) {
+            val row = com.example.smartbudget.worker.syncRow(income,"2026-12-01",50.0,"Test","Other","unique")
+            val offset = if (income) 5 else 0
+            assertEquals(50.0,row.getDouble(offset+1),0.001)
+            assertEquals("Other",row.getString(offset+3))
+            assertEquals("unique",row.getString(13))
+            org.junit.Assert.assertTrue(row.isNull(if (income) 0 else 5))
+            database.transactionDao().insert(com.example.smartbudget.data.local.entity.TransactionEntity(
+                amount=50.0,timestamp=100L,sources=if (income) "MANUAL_INCOME" else "MANUAL_EXPENSE",notificationId=1))
+        }
+        assertEquals(0,database.transactionDao().findCandidateForEnrichment(50.0,0L,200L).size)
+    }
+
     @After
     fun closeDatabase() {
         database.close()

@@ -27,7 +27,7 @@ interface TransactionDao {
     @Query(
         """
         SELECT * FROM transactions
-        WHERE amount = :amount AND timestamp BETWEEN :minTimestamp AND :maxTimestamp
+        WHERE sources NOT IN ('MANUAL_INCOME', 'MANUAL_EXPENSE') AND amount = :amount AND timestamp BETWEEN :minTimestamp AND :maxTimestamp
         ORDER BY timestamp DESC
         """
     )
@@ -84,5 +84,3 @@ interface TransactionDao {
     @Query("UPDATE transactions SET status = :status WHERE uuid = :uuid")
     suspend fun updateStatus(uuid: String, status: TransactionStatus)
 }
-
-

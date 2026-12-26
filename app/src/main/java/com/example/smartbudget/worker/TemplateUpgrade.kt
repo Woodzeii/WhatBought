@@ -21,9 +21,9 @@ fun additions(names: List<String>, previous: Map<String, Int>): Map<String, Int>
     return result
 }
 
-fun Sheets.rememberLabels(expenses: List<String>): Map<String, String> {
+fun Sheets.rememberLabels(expenses: List<String>, income: List<String>): Pair<Map<String,String>,Map<String,String>> {
     val history = read("'Категории'!A2:E501")
-    val income = read("'Сводка'!H28:H34").map { it.optString(0).trim() }
+
     fun codes(col: Int) = history.filter { it.optString(col).isNotBlank() }
         .associate { it.getString(col).trim().lowercase() to it.getInt(col+1) }
     val previous = codes(0)
@@ -37,7 +37,8 @@ fun Sheets.rememberLabels(expenses: List<String>): Map<String, String> {
         gains.getOrNull(i)?.let { row.put(3,it.key).put(4,it.value) }
         row
     })
-    return previous.mapValues { expenses.getOrNull(it.value-1).orEmpty() }
+    return previous.mapValues { expenses.getOrNull(it.value-1).orEmpty() } to
+        codes(3).mapValues { income.getOrNull(it.value-1).orEmpty() }
 }
 
 private fun Sheets.raw(range: String) = request(base + android.net.Uri.encode(range) +
@@ -73,7 +74,7 @@ suspend fun Context.upgradeTemplate(token: String) = syncLock.withLock {
     val incomeNames = labels(gains,7)
     target.writeRows("'Сводка'!B28",JSONArray(expenseNames.map { listOf(it) }))
     target.writeRows("'Сводка'!H28",JSONArray(incomeNames.map { listOf(it) }))
-    target.rememberLabels(expenseNames)
+    target.rememberLabels(expenseNames,incomeNames)
     suspend fun transfer(tab: String, start: Int, end: String, rows: JSONArray) {
         for (i in 0 until rows.length() step 250) {
             val chunk = JSONArray()
