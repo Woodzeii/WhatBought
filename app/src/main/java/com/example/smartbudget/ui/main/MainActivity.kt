@@ -130,6 +130,9 @@ class MainActivity : ComponentActivity() {
                         showQuickActions()
                     })
                 }
+                OutlinedButton(onClick={ startActivity(Intent(this@MainActivity, NotificationCheckActivity::class.java)) }) {
+                    Text("Проверить уведомления")
+                }
                 Text(diagnostics,style=MaterialTheme.typography.bodyMedium)
                 TextButton(onClick={ startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)) }) {
                     Text("Доступ к уведомлениям")

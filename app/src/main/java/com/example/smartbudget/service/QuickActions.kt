@@ -36,6 +36,9 @@ fun Context.showQuickActions() {
         .setStyle(NotificationCompat.DecoratedCustomViewStyle())
         .setCustomContentView(controls())
         .setCustomBigContentView(controls())
+        .addAction(R.drawable.ic_bag,"Проверить уведомления",PendingIntent.getActivity(
+            this,19,Intent(this,com.example.smartbudget.ui.main.NotificationCheckActivity::class.java),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT))
         .build()
     try { manager.notify(18,panel) } catch (_: SecurityException) { }
 }
