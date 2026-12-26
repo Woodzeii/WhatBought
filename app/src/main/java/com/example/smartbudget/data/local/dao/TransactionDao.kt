@@ -13,6 +13,17 @@ import kotlinx.coroutines.flow.Flow
 
 @Dao
 interface TransactionDao {
+    @Query("UPDATE transactions SET category=:name, status='CATEGORIZED_READY_TO_SYNC' WHERE uuid=:id AND (category IS NULL OR status='SYNC_ERROR')")
+    suspend fun pick(id: String, name: String)
+
+    @Query("UPDATE transactions SET status='CATEGORIZED_READY_TO_SYNC' WHERE createdAt < :start AND status='NEW_UNPROCESSED'")
+    suspend fun expire(start: Long)
+
+    @Query("SELECT * FROM transactions WHERE uuid=:id")
+    suspend fun lookup(id: String): TransactionEntity?
+
+    @Query("UPDATE transactions SET status='SYNCED' WHERE uuid=:id AND category IS :category AND (SELECT COUNT(*) FROM receipt_items WHERE transactionUuid=:id)=:count")
+    suspend fun confirm(id: String, category: String?, count: Int)
     @Query(
         """
         SELECT * FROM transactions
@@ -73,3 +84,5 @@ interface TransactionDao {
     @Query("UPDATE transactions SET status = :status WHERE uuid = :uuid")
     suspend fun updateStatus(uuid: String, status: TransactionStatus)
 }
+
+

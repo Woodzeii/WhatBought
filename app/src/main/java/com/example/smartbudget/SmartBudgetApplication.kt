@@ -4,4 +4,10 @@ import android.app.Application
 import dagger.hilt.android.HiltAndroidApp
 
 @HiltAndroidApp
-class SmartBudgetApplication : Application()
+class SmartBudgetApplication : Application() {
+    override fun onCreate() {
+        super.onCreate()
+        com.example.smartbudget.worker.schedule(this, true)
+    }
+}
+

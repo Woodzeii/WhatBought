@@ -13,6 +13,7 @@ class ProcessIncomingNotificationUseCase @Inject constructor(
 ) {
     suspend operator fun invoke(event: ParsedNotificationEvent): Transaction =
         transactionRepository.withTransaction {
+            val sourceName = event.source.name
             val candidates = transactionRepository.findCandidateForEnrichment(
                 amount = event.amount,
                 minTimestamp = event.timestamp - ENRICHMENT_WINDOW_MILLIS,
@@ -23,10 +24,7 @@ class ProcessIncomingNotificationUseCase @Inject constructor(
                     .split(SOURCE_SEPARATOR)
                     .map(String::trim)
                     .filter(String::isNotEmpty)
-                event.source !in existingSources &&
-                    (transaction.cardLast4 == null ||
-                        event.cardLast4 == null ||
-                        transaction.cardLast4 == event.cardLast4)
+                sourceName !in existingSources
             }.minByOrNull { transaction -> abs(transaction.timestamp - event.timestamp) }
 
             if (candidate == null) {
@@ -40,7 +38,7 @@ class ProcessIncomingNotificationUseCase @Inject constructor(
                     cardLast4 = event.cardLast4,
                     category = null,
                     comment = null,
-                    sources = event.source,
+                    sources = sourceName,
                     status = TransactionStatus.NEW_UNPROCESSED,
                     notificationId = uuid.hashCode(),
                     createdAt = System.currentTimeMillis()
@@ -53,9 +51,9 @@ class ProcessIncomingNotificationUseCase @Inject constructor(
                     bankName = candidate.bankName ?: event.bankName,
                     cardLast4 = candidate.cardLast4 ?: event.cardLast4,
                     sources = if (candidate.sources.isBlank()) {
-                        event.source
+                        sourceName
                     } else {
-                        "${candidate.sources}$SOURCE_SEPARATOR${event.source}"
+                        "${candidate.sources}$SOURCE_SEPARATOR$sourceName"
                     }
                 )
                 transactionRepository.update(enriched)
