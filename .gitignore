@@ -12,6 +12,11 @@
 
 # Package Files #
 *.jar
+*.p12
+*.jks
+*.keystore
+*.dpapi
+*.apk
 *.war
 *.nar
 *.ear
