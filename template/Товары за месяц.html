@@ -1,0 +1,131 @@
+<!doctype html>
+<html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'none'">
+<title>WhatBought • Товары за месяц</title>
+<style>
+*{box-sizing:border-box}body{background:#ebedef;color:#334960;font:16px/1.5 system-ui;margin:0}
+main{max-width:980px;margin:5vh auto;padding:clamp(16px,4vw,48px);background:white;border-top:6px solid #334960}b{color:#ae4517;letter-spacing:2px;font-size:13px}h1{font-size:clamp(28px,5vw,42px);margin:8px 0;letter-spacing:-1px}section{display:flex;flex-wrap:wrap;gap:14px;align-items:end}label{font-weight:600;display:grid;gap:6px;max-width:100%}input,select,button{padding:10px;border:1px solid #bbc6ce;border-radius:6px;font:inherit;color:inherit;background:white;max-width:100%;height:50px}button{background:#334960;color:white;cursor:pointer}button:disabled{opacity:.45;cursor:default}#status{background:#fff2ed;padding:16px}article{overflow:auto;max-height:430px}table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}td,th{padding:8px;border-bottom:1px solid #ebedef;text-align:right}td:nth-child(-n+2),th:nth-child(-n+2){text-align:left}th{position:sticky;top:0;background:#334960;color:white}small{display:block;color:#52667b;margin-top:20px}
+</style>
+<main><b>WHATBOUGHT &nbsp; / &nbsp; ЧЕКИ</b><h1>Товары за месяц</h1>
+<p>Выберите заполненную книгу WhatBought в формате XLSX. Файл обрабатывается в этом окне, без загрузки на сервер.</p>
+<section><label>Книга<input type=file accept=".xlsx" id="book"></label><label>Месяц<select id="period" disabled></select></label><button id="save" disabled>Скачать CSV</button></section>
+<p id="status" role="status">Из Google Таблиц скачайте книгу через «Файл» → «Скачать» → Microsoft Excel.</p>
+<article><table hidden id="list"><thead><tr><th>Дата</th><th>Товар</th><th>Кол-во</th><th>Цена, ₽</th><th>Сумма, ₽</th></tr></thead><tbody></tbody></table></article>
+<small>CSV содержит только дату, условный номер чека, товары, количество, цены и суммы. Перед отправкой проверьте названия товаров. Покупки не подтверждают, кто и сколько съел. Количество указано в единицах чека, включая весовые товары.</small></main>
+<script>
+const $=id=>document.getElementById(id), file=$('book'),period=$('period'),save=$('save'),statusBox=$('status'),table=$('list')
+const els=(n,tag)=>Array.from(n.getElementsByTagNameNS('*',tag))
+const decoder=new TextDecoder()
+async function readArchive(file){
+ if(file.size>50000000)throw Error()
+ const a=new Uint8Array(await file.arrayBuffer()), v=new DataView(a.buffer)
+ const u=i=>v.getUint16(i,true),n=i=>v.getUint32(i,true)
+ let i=a.length-22
+ while(i>=0&&n(i)!==0x06054b50)i--
+ if(i<0)throw Error()
+ const count=u(i+10),entries=new Map()
+ let pos=n(i+16),budget=90000000
+ for(let j=0;j<count;j++){
+  if(n(pos)!==0x02014b50)throw Error()
+  const name=decoder.decode(a.slice(pos+46,pos+46+u(pos+28)))
+  entries.set(name,{size:n(pos+20),offset:n(pos+42),method:u(pos+10)})
+  pos+=46+u(pos+28)+u(pos+30)+u(pos+32)
+ }
+ return async path=>{
+  const e=entries.get(path)
+  if(!e)return null
+  const p=e.offset+30+u(e.offset+26)+u(e.offset+28)
+  let stream=new Blob([a.slice(p,p+e.size)]).stream()
+  if(e.method===8)stream=stream.pipeThrough(new DecompressionStream('deflate-raw'))
+  else if(e.method!==0)throw Error()
+  const chunks=[]
+  for await (const chunk of stream){budget-=chunk.length;if(budget<0)throw Error();chunks.push(chunk)}
+  const xml=new DOMParser().parseFromString(await new Blob(chunks).text(),'application/xml')
+  if(xml.querySelector('parsererror'))throw Error()
+  return xml
+ }
+}
+async function load(file){
+ const xml=await readArchive(file),book=await xml('xl/workbook.xml'),rels=await xml('xl/_rels/workbook.xml.rels')
+ const shared=await xml('xl/sharedStrings.xml'),strings=shared?els(shared,'si').map(x=>els(x,'t').map(t=>t.textContent).join('')):[]
+ async function rows(name){
+  const sheet=els(book,'sheet').find(x=>x.getAttribute('name')===name)
+  if(!sheet)throw Error()
+  const rid=Array.from(sheet.attributes).find(a=>a.localName==='id').value
+  const path=els(rels,'Relationship').find(x=>x.getAttribute('Id')===rid).getAttribute('Target')
+  const doc=await xml(path.startsWith('/')?path.slice(1):'xl/'+path.replace(/^\.\//,''))
+  return els(doc,'row').map(row=>{
+   const out={line:Number(row.getAttribute('r'))}
+   for(const c of els(row,'c')){
+    const key=c.getAttribute('r').replace(/\d/g,''),type=c.getAttribute('t'),value=els(c,'v')[0]?.textContent
+    out[key]=type==='s'?strings[Number(value)]:type==='inlineStr'?els(c,'t').map(t=>t.textContent).join(''):value
+   }
+   return out
+  })
+ }
+ return [await rows('Транзакции'),await rows('Позиции')]
+}
+function iso(v){
+ if(!v)return ''
+ if(/^\d{4}-\d\d-\d\d/.test(v))return v.slice(0,10)
+ if(/^\d\d\.\d\d\.\d{4}/.test(v))return v.slice(0,10).split('.').reverse().join('-')
+ return +v>0&&+v<200000?new Date((Math.floor(+v)-25569)*86400000).toISOString().slice(0,10):''
+}
+let all=[],items=[],csv=[],missing=0
+const num=x=>Number(String(x).replace(',','.'))
+const rub=x=>x.toLocaleString('ru-RU',{minimumFractionDigits:2,maximumFractionDigits:2})
+function show(){
+ const group=all.filter(x=>x.date.startsWith(period.value)),ids=new Map(),body=table.tBodies[0]
+ body.replaceChildren()
+ const visible=items.filter(x=>x.date.startsWith(period.value)).sort((a,b)=>a.date.localeCompare(b.date))
+ csv=[['Дата','Чек','Товар','Количество','Цена за единицу (руб.)','Сумма (руб.)']]
+ let total=0
+ for(const x of visible){
+  if(!ids.has(x.id))ids.set(x.id,ids.size+1)
+  total+=x.sum
+  const row=body.insertRow()
+  for(const field of [x.date,x.name,x.qty,rub(x.price),rub(x.sum)])row.insertCell().textContent=field
+  csv.push([x.date,ids.get(x.id),x.name,x.qty,x.price.toFixed(2),x.sum.toFixed(2)])
+ }
+ save.disabled=table.hidden=!visible.length
+ statusBox.textContent='Покупок с позициями — '+ids.size+' из '+group.length+'. Без расшифровки — '+(group.length-ids.size)+'. Товарных строк — '+visible.length+' на '+rub(total)+' ₽.'+(missing?' Во всей книге пропущено строк без связи, даты или корректных чисел — '+missing+'.':'')
+}
+period.onchange=show
+file.onchange=async()=>{
+ period.replaceChildren();save.disabled=period.disabled=table.hidden=true
+ if(!file.files.length)return
+ file.disabled=true
+ statusBox.textContent='Читаем книгу…'
+ try{
+  const [tx,lines]=await load(file.files[0]),dates=new Map()
+  missing=0;all=[];items=[]
+  for(const r of tx){
+   if(r.line<5||!r.C)continue
+   const date=iso(r.B)
+   if(!date){missing++;continue}
+   all.push({date})
+   if(r.O)dates.set(r.O,dates.has(r.O)?null:date)
+  }
+  for(const r of lines){
+   if(r.line<2||(!r.A&&!r.B))continue
+   const date=dates.get(r.A),qty=num(r.C),price=num(r.D),sum=num(r.E)
+   if(!date||!r.B||![qty,price,sum].every(Number.isFinite)){missing++;continue}
+   items.push({date,id:r.A,name:r.B,qty,price,sum})
+  }
+  for(const m of [...new Set(all.map(x=>x.date.slice(0,7)))].sort().reverse())
+   period.add(new Option(new Date(m+'-01T12:00:00').toLocaleDateString('ru-RU',{month:'long',year:'numeric'}),m))
+  if(!all.length){statusBox.textContent='В книге пока нет покупок с датой. Заполните лист «Транзакции».';return}
+  period.disabled=false;show()
+ }catch{statusBox.textContent='Не удалось прочитать книгу. Откройте XLSX с листами «Транзакции» и «Позиции» в актуальном Chrome или Edge.'}
+ finally{file.disabled=false}
+}
+function csvText(){
+ const quote=value=>{let s=String(value);if(typeof value==='string'&&/^\s*[=+@-]/.test(s))s="'"+s;return '"'+s.replaceAll('"','""')+'"'}
+ return '\uFEFF'+csv.map(row=>row.map(quote).join(';')).join('\r\n')
+}
+save.onclick=()=>{
+ const link=document.createElement('a')
+ link.href=URL.createObjectURL(new Blob([csvText()],{type:'text/csv;charset=utf-8'}))
+ link.download='WhatBought-'+period.value+'.csv';link.click();setTimeout(()=>URL.revokeObjectURL(link.href),30000)
+}
+</script></html>
