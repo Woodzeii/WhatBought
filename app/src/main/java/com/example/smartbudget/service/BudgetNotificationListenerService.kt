@@ -34,6 +34,7 @@ class BudgetNotificationListenerService : NotificationListenerService() {
         ) ?: return
         serviceScope.launch {
             processIncomingNotification(event)
+            refreshBudget()
         }
     }
 
@@ -46,3 +47,4 @@ class BudgetNotificationListenerService : NotificationListenerService() {
         super.onDestroy()
     }
 }
+
