@@ -15,7 +15,8 @@ internal fun reason(n: Notification): String {
     val fields = listOf(Notification.EXTRA_TITLE, Notification.EXTRA_TITLE_BIG, Notification.EXTRA_TEXT,
         Notification.EXTRA_BIG_TEXT, Notification.EXTRA_SUB_TEXT, Notification.EXTRA_SUMMARY_TEXT,
         Notification.EXTRA_INFO_TEXT).mapNotNull { n.extras?.getCharSequence(it)?.clean() } +
-        n.extras?.getCharSequenceArray(Notification.EXTRA_TEXT_LINES).orEmpty().map { it.clean() }
+        n.extras?.getCharSequenceArray(Notification.EXTRA_TEXT_LINES).orEmpty().map { it.clean() } +
+        listOfNotNull(n.extras?.lastMessageText()?.clean())
     val text = fields.joinToString(" ").trim()
     return when {
         fields.any { it.startsWith("Перевод",true) } -> "Перевод · пропущен"
@@ -28,16 +29,17 @@ internal fun reason(n: Notification): String {
     }
 }
 
-internal fun previewPayments(active: List<StatusBarNotification>, parser: NotificationParserManager): List<String> {
+internal fun previewPayments(active: List<StatusBarNotification>, parser: NotificationParserManager, diagnostics: NotificationDiagnostics? = null): List<String> {
     val providers = mapOf("ru.nspk.mirpay" to "Mir Pay", "ru.sberbankmobile" to "Сбер")
     val rows = active.filter { it.packageName in providers &&
         it.notification.flags and Notification.FLAG_GROUP_SUMMARY == 0 }
         .sortedByDescending { it.postTime }
-        .map { it to parser.parsePayment(it.packageName,it.notification,it.postTime) }
+        .map { it to if (diagnostics != null) null else parser.parsePayment(it.packageName,it.notification,it.postTime) }
     val format = DateTimeFormatter.ofPattern("dd.MM · HH:mm").withZone(ZoneId.systemDefault())
     return rows.map { (item,event) ->
         val time = format.format(Instant.ofEpochMilli(event?.timestamp ?: item.postTime))
         val label = providers[item.packageName] + " · " + time + "\n"
+        if (diagnostics != null) return@map label + diagnostics.compare(item)
         if (event == null) label + reason(item.notification)
         else buildString {
             append(label)

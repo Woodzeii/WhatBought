@@ -30,9 +30,7 @@ internal fun NotificationParserManager.parsePayment(pkg: String, n: Notification
         data.getCharSequence(Notification.EXTRA_BIG_TEXT)?.let { add(it.toString()) }
         data.getCharSequenceArray(Notification.EXTRA_TEXT_LINES)?.let { add(it.joinToString("\n")) }
         data.getCharSequence(Notification.EXTRA_SUB_TEXT)?.let { add(it.toString()) }
-        data.getParcelableArray(Notification.EXTRA_MESSAGES)?.lastOrNull()?.let { message ->
-            (message as? android.os.Bundle)?.getCharSequence("text")?.let { add(it.toString()) }
-        }
+        data.lastMessageText()?.let { add(it.toString()) }
     }
     if ((titles + content).any { excluded.containsMatchIn(it.clean()) }) return null
     val candidates = (titles + content.flatMap { it.lines() }.map { it.clean() })
@@ -63,16 +61,17 @@ class BudgetNotificationListenerService : NotificationListenerService() {
     @Inject lateinit var notificationParserManager: NotificationParserManager
     @Inject lateinit var processIncomingNotification: ProcessIncomingNotificationUseCase
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val diagnostics = NotificationDiagnostics()
     private val serial = Mutex()
     companion object {
         @Volatile private var current: BudgetNotificationListenerService? = null
         val connected get() = current != null
 
-        fun inspectActive(): List<String> {
+        fun inspectActive(details: Boolean = false): List<String> {
             val service = current ?: return listOf("Служба отключена. Проверьте доступ к уведомлениям.")
             val active = try { service.activeNotifications } catch (_: SecurityException) { null }
                 ?: return listOf("Нет доступа к шторке. Проверьте разрешение и повторите.")
-            return previewPayments(active.toList(), service.notificationParserManager)
+            return previewPayments(active.toList(), service.notificationParserManager, if (details) service.diagnostics else null)
         }
     }
 
@@ -101,6 +100,7 @@ class BudgetNotificationListenerService : NotificationListenerService() {
             else -> return
         }
         if (sbn.notification.flags and Notification.FLAG_GROUP_SUMMARY != 0) return
+        diagnostics.record(sbn)
         serviceScope.launch {
             serial.withLock {
                 fun report(result: String, recognized: Boolean = false) {

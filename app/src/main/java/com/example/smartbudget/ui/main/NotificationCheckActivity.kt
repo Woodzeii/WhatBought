@@ -20,11 +20,12 @@ class NotificationCheckActivity : ComponentActivity() {
         window.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
         setContent {
             SmartBudgetTheme {
+                var details by remember { mutableStateOf(false) }
                 var attempt by remember { mutableIntStateOf(0) }
                 var results by remember { mutableStateOf<List<String>?>(null) }
-                LaunchedEffect(attempt) {
+                LaunchedEffect(attempt, details) {
                     results = withContext(Dispatchers.IO) {
-                        try { BudgetNotificationListenerService.inspectActive() }
+                        try { BudgetNotificationListenerService.inspectActive(details) }
                         catch (_: RuntimeException) { listOf("Не удалось прочитать шторку. Повторите проверку.") }
                     }
                 }
@@ -35,6 +36,11 @@ class NotificationCheckActivity : ComponentActivity() {
                             TextButton(onClick = { finish() }) { Text("← Назад") }
                             Text("Проверка уведомлений",style=MaterialTheme.typography.headlineSmall)
                             Text("Только просмотр. Операции не добавляются, данные в таблицу не отправляются.")
+                            Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                                Checkbox(checked = details, onCheckedChange = { results = null; details = it })
+                                Text("Диагностика полей")
+                            }
+                            if (details) Text("Плюс означает наличие признака, минус — отсутствие. В памяти службы остаются показатели последних 32 уведомлений без текста и сумм.")
                             Button(enabled=results != null,onClick={ results=null; attempt++ }) {
                                 Text("Проверить ещё раз")
                             }
