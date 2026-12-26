@@ -4,7 +4,7 @@ import kotlinx.serialization.Serializable
 
 @Serializable
 data class ParsedNotificationEvent(
-    val source: String,
+    val source: NotificationSource,
     val packageName: String,
     val amount: Double,
     val timestamp: Long,
