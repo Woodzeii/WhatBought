@@ -58,6 +58,22 @@ class ProcessIncomingNotificationIntegrationTest {
         }
     }
 
+    @Test
+    fun budgetUrlAndProviderReply() {
+        val id = "abcdefghijklmnopqrstuvwxyz_12345"
+        assertEquals(id, com.example.smartbudget.worker.sheetId("https://docs.google.com/spreadsheets/d/$id/edit#gid=1"))
+        org.junit.Assert.assertThrows(IllegalArgumentException::class.java) {
+            com.example.smartbudget.worker.sheetId("https://example.org/d/$id")
+        }
+        val response = org.json.JSONObject("""{"code":1,"data":{"json":{"totalSum":1200,"items":[{"name":"Хлеб"}]}}}""")
+        val receipt = com.example.smartbudget.ui.main.parseCheck(response)
+        assertEquals(1200,receipt.getInt("totalSum"))
+        assertEquals("Хлеб",receipt.getJSONArray("items").getJSONObject(0).getString("name"))
+        org.junit.Assert.assertThrows(com.example.smartbudget.ui.main.ReceiptFailure::class.java) {
+            com.example.smartbudget.ui.main.parseCheck(org.json.JSONObject().put("code",0))
+        }
+    }
+
     @After
     fun closeDatabase() {
         database.close()
@@ -99,4 +115,5 @@ class ProcessIncomingNotificationIntegrationTest {
             assertEquals("MIR_PAY,BANK_APP", storedTransactions.single().sources)
         }
 }
+
 
