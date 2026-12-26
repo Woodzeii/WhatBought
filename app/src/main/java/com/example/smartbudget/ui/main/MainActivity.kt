@@ -155,3 +155,4 @@ class MainActivity : ComponentActivity() {
         }) { Text("Сохранить настройки чеков") }
     }
 }
+
