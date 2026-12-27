@@ -29,6 +29,8 @@ import java.util.UUID
 import kotlinx.coroutines.launch
 
 const val MANUAL_INCOME = "MANUAL_INCOME"
+private class SimilarExpense(val signature: String) : Exception()
+
 fun manualAmount(value: String): Double? {
     val normalized = value.trim().replace(" ","").replace("\u00a0","").replace(',','.')
     if (!normalized.matches(Regex("[0-9]{1,10}([.][0-9]{1,2})?"))) return null
@@ -50,6 +52,7 @@ fun ManualEntry(edit: Transaction? = null, initialMode: String? = null,
     var description by rememberSaveable { mutableStateOf(edit?.merchant.orEmpty()) }
     var category by rememberSaveable { mutableStateOf<String?>(edit?.category) }
     var menu by remember { mutableStateOf(false) }
+    var confirmedMatch by remember { mutableStateOf<String?>(null) }
     var saving by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf("") }
     var timestamp by rememberSaveable { mutableLongStateOf(edit?.timestamp ?: posted ?: System.currentTimeMillis()) }
@@ -157,9 +160,22 @@ fun ManualEntry(edit: Transaction? = null, initialMode: String? = null,
                         status=TransactionStatus.CATEGORIZED_READY_TO_SYNC,notificationId=id.hashCode())
                     scope.launch {
                         try {
-                            val items = qr?.let { ctx.receiptItems(id,it) }.orEmpty()
+                            val raw = qr
                             val dao = ctx.db.transactionDao()
-                            if (edit == null) dao.saveTransactionWithReceiptItems(entry,items)
+                            if (edit == null) {
+                                val items = raw?.let { ctx.receiptItems(id,it) }.orEmpty()
+                                ctx.db.withTransaction {
+                                    if (!income) {
+                                        val match = dao.similarExpense(sum,entry.timestamp-180000,entry.timestamp+180000)
+                                        val signature = "$match:$sum:${entry.timestamp}"
+                                        if (match != null && confirmedMatch != signature) {
+                                            throw SimilarExpense(signature)
+                                        }
+                                    }
+                                    dao.saveTransactionWithReceiptItems(entry,items)
+                                    if (raw != null) ctx.claimReceipt(id,raw)
+                                }
+                            }
                             else ctx.db.withTransaction {
                                 val current = requireNotNull(dao.lookup(id))
                                 require(current.status != TransactionStatus.DELETE_PENDING)
@@ -168,6 +184,13 @@ fun ManualEntry(edit: Transaction? = null, initialMode: String? = null,
                             }
                             ctx.refreshBudget()
                             close()
+                        } catch (e: SimilarExpense) {
+                            confirmedMatch=e.signature
+                            error="Похожий расход уже есть за эти 3 минуты. Если это другая покупка, нажмите «Сохранить» ещё раз."
+                            saving=false
+                        } catch (_: DuplicateReceipt) {
+                            error="Этот чек уже прикреплён к покупке"
+                            saving=false
                         } catch (e: ReceiptFailure) {
                             error=e.reason + if (posted != null) ". Уберите чек и укажите, что купили. Сумма сохранится в форме." else ". Можно убрать чек и сохранить только операцию."
                             saving=false

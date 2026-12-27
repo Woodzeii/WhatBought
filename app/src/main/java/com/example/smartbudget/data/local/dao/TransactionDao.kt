@@ -13,6 +13,9 @@ import kotlinx.coroutines.flow.Flow
 
 @Dao
 interface TransactionDao {
+    @Query("SELECT uuid FROM transactions WHERE sources!='MANUAL_INCOME' AND status!='DELETE_PENDING' AND amount=:amount AND timestamp BETWEEN :start AND :end ORDER BY timestamp DESC LIMIT 1")
+    suspend fun similarExpense(amount: Double,start: Long,end: Long): String?
+
     @Query("SELECT EXISTS(SELECT 1 FROM transactions WHERE sources='MANUAL_EXPENSE' AND status!='DELETE_PENDING' AND amount=:amount AND timestamp BETWEEN :start AND :end)")
     suspend fun hasManual(amount: Double,start: Long,end: Long): Boolean
 

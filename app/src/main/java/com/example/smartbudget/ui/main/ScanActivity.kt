@@ -29,6 +29,22 @@ fun fiscalAmount(raw: String): Long {
     return fields.getValue("s").toBigDecimal().movePointRight(2).longValueExact().also { require(it > 0) }
 }
 
+internal fun receiptKey(raw: String): String {
+    fiscalAmount(raw)
+    val fields = raw.split("&").associate { it.substringBefore("=") to it.substringAfter("=") }
+    val identity = listOf("fn","i","fp").joinToString(":") {
+        fields.getValue(it).trimStart('0').ifEmpty { "0" }
+    }
+    return java.util.UUID.nameUUIDFromBytes(identity.toByteArray()).toString()
+}
+
+internal class DuplicateReceipt : Exception()
+
+internal suspend fun Context.claimReceipt(id: String, raw: String) {
+    val link = com.example.smartbudget.data.local.ReceiptLink(id,receiptKey(raw))
+    if (db.receiptLinks().claim(link) == -1L) throw DuplicateReceipt()
+}
+
 fun fiscalTime(raw: String): Long {
     val value = raw.split("&").first { it.startsWith("t=") }.drop(2)
     val parser = DateTimeFormatter.ofPattern("uuuuMMdd'T'HHmm[ss]").withResolverStyle(java.time.format.ResolverStyle.STRICT)
@@ -37,6 +53,7 @@ fun fiscalTime(raw: String): Long {
 
 suspend fun Context.receiptItems(id: String, raw: String): List<ReceiptItemEntity> = withContext(Dispatchers.IO) {
     val cents = fiscalAmount(raw)
+    if (db.receiptLinks().exists(receiptKey(raw))) throw DuplicateReceipt()
     val token = readToken()
     val url = settings.getString("proxy","").orEmpty()
     val key = settings.getString("key","").orEmpty()
@@ -85,6 +102,7 @@ class ScanActivity : ComponentActivity() {
                     val latest = db.transactionDao().lookup(id)!!
                     require(latest.status != TransactionStatus.DELETE_PENDING && latest.amount == tx.amount)
                     require(db.receiptItemDao().getForTransaction(id).isEmpty())
+                    claimReceipt(id,raw)
                     db.receiptItemDao().insertAll(items)
                     db.transactionDao().update(latest.copy(amount=cents/100.0,
                         status=if (changed || latest.status==TransactionStatus.EDIT_PENDING)
@@ -93,6 +111,7 @@ class ScanActivity : ComponentActivity() {
                 refreshBudget()
                 message = "Сохранено позиций: ${items.size}"
             } catch (e: Exception) {
+                if (e is DuplicateReceipt) message = "Этот чек уже прикреплён к покупке"
                 if (e is ReceiptFailure) message = e.reason
                 if (!isActive) return@launch
                 startActivity(Intent(this@ScanActivity, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP))
