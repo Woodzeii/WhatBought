@@ -65,10 +65,16 @@ class MainActivity : ComponentActivity() {
             diagnostics = buildString {
                 append(if (active) "Чтение подключено" else "Нет подключения к уведомлениям")
                 if (!allowed) append(" · Показ отключён")
-                for (id in listOf("expenses",QUICK)) {
+                for (id in listOf("expenses",QUICK,REMINDERS)) {
                     val channel = manager.getNotificationChannel(id)
                     if (channel?.importance == NotificationManager.IMPORTANCE_NONE) append("\nОтключён канал «${channel.name}»")
                 }
+                fun time(key: String) = settings.getLong(key,0L).takeIf { it > 0 }?.let {
+                    android.text.format.DateFormat.format("dd.MM HH:mm",Date(it)).toString()
+                } ?: "нет данных"
+                append("\nПодключение · " + time("connectedAt"))
+                append("\nПоследнее банковское уведомление · " + time("lastBankAt"))
+                if (settings.getBoolean("recoveryFailed",false)) append("\nНе удалось проверить шторку при подключении")
                 for (name in listOf("Mir Pay","Сбер")) {
                     val last = settings.getString("last_$name",null)
                     val recent = settings.getString(name,"нет событий")
@@ -139,7 +145,8 @@ class MainActivity : ComponentActivity() {
                     }
                     Switch(checked=reminders,onCheckedChange={ value ->
                         reminders=value
-                        settings.edit().putBoolean(REMINDERS,value).apply()
+                        settings.edit().putBoolean(REMINDERS,value)
+                            .putLong("remindersSince",System.currentTimeMillis()).apply()
                         if (!value) {
                             val manager = getSystemService(NotificationManager::class.java)
                             manager.activeNotifications.filter { it.notification.channelId == REMINDERS }
@@ -159,6 +166,12 @@ class MainActivity : ComponentActivity() {
                     Text("Проверить уведомления")
                 }
                 Text(diagnostics,style=MaterialTheme.typography.bodyMedium)
+                Text("После переподключения проверяем уведомления за последние сутки, если они ещё в шторке. На Xiaomi проверьте фоновый автозапуск и ограничения батареи.",
+                    style=MaterialTheme.typography.bodySmall)
+                TextButton(onClick={
+                    startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                        android.net.Uri.parse("package:$packageName")))
+                }) { Text("Настройки приложения и батареи") }
                 TextButton(onClick={ startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)) }) {
                     Text("Доступ к уведомлениям")
                 }
@@ -181,6 +194,8 @@ class MainActivity : ComponentActivity() {
                         if (settings.contains("sheet")) schedule(this@MainActivity) else config = true
                     }) { Text("Синхронизировать") }
                 }
+                if (enabled && !BudgetNotificationListenerService.connected)
+                    Text("Служба не подключена. Покупки могут быть пропущены.",color=MaterialTheme.colorScheme.error)
                 if (!enabled) Button(onClick = { startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)) }) {
                     Text("Включить чтение уведомлений")
                 }

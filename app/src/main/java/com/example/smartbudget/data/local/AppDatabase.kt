@@ -12,8 +12,8 @@ import com.example.smartbudget.data.local.entity.ReceiptItemEntity
 import com.example.smartbudget.data.local.entity.TransactionEntity
 
 @Database(
-    entities = [TransactionEntity::class, ReceiptItemEntity::class, CategoryEntity::class, ReceiptLink::class, InboxEntry::class],
-    version = 3,
+    entities = [TransactionEntity::class, ReceiptItemEntity::class, CategoryEntity::class, ReceiptLink::class, InboxEntry::class, PaymentEvent::class],
+    version = 4,
     exportSchema = true
 )
 @TypeConverters(DatabaseConverters::class)

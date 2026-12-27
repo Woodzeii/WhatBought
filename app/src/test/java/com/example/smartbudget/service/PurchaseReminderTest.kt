@@ -14,6 +14,13 @@ class PurchaseReminderTest {
         assertFalse(possiblePurchase("Покупка отклонена","","СберБанк"))
     }
 
+    @Test fun recoveryIsLimitedToOneDay() {
+        val now = 200_000_000L
+        assertTrue(recoverable(now-86_400_000L,now))
+        assertFalse(recoverable(now-86_400_001L,now))
+        assertFalse(recoverable(now+1,now))
+    }
+
     @Test fun durablePairDoesNotReopen() {
         val bank = com.example.smartbudget.data.local.InboxEntry("a","bank",0)
         val wallet = bank.copy(token="b",source="wallet",posted=500)

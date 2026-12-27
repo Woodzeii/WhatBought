@@ -14,8 +14,17 @@ data class InboxEntry(
     val state: String = "OPEN"
 )
 
+@Entity(tableName = "payment_events")
+data class PaymentEvent(@PrimaryKey val fingerprint: String, val posted: Long)
+
 @Dao
 interface InboxDao {
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun record(event: PaymentEvent): Long
+
+    @Query("DELETE FROM payment_events WHERE posted < :before")
+    suspend fun pruneEvents(before: Long)
+
     @Query("SELECT * FROM inbox WHERE state='OPEN' ORDER BY posted DESC")
     fun observe(): Flow<List<InboxEntry>>
 
@@ -38,5 +47,11 @@ interface InboxDao {
 val inboxMigration = object : Migration(2,3) {
     override fun migrate(db: SupportSQLiteDatabase) {
         db.execSQL("CREATE TABLE inbox (token TEXT NOT NULL PRIMARY KEY, source TEXT NOT NULL, posted INTEGER NOT NULL, partner TEXT, state TEXT NOT NULL)")
+    }
+}
+
+val eventMigration = object : Migration(3,4) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("CREATE TABLE payment_events (fingerprint TEXT NOT NULL PRIMARY KEY, posted INTEGER NOT NULL)")
     }
 }

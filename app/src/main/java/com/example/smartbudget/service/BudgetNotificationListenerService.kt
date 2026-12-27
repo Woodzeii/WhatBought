@@ -1,6 +1,8 @@
 package com.example.smartbudget.service
 
 import android.app.Notification
+import androidx.room.withTransaction
+import com.example.smartbudget.data.local.PaymentEvent
 import android.content.ComponentName
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
@@ -78,10 +80,16 @@ class BudgetNotificationListenerService : NotificationListenerService() {
     override fun onListenerConnected() {
         super.onListenerConnected()
         current = this
-        settings.edit().putBoolean("listenerLive",true).apply()
+        settings.edit().putBoolean("listenerLive",true).putLong("connectedAt",System.currentTimeMillis()).apply()
         showQuickActions()
-        // Existing notifications are available for read-only inspection on demand.
-        serviceScope.launch { refreshBudget(false) }
+        serviceScope.launch {
+            val now = System.currentTimeMillis()
+            val active = try { activeNotifications } catch (_: RuntimeException) { null }
+            settings.edit().putBoolean("recoveryFailed",active == null).apply()
+            active.orEmpty().filter { recoverable(it.postTime,now) }.sortedBy { it.postTime }
+                .forEach { process(it,recovered=true) }
+            refreshBudget(false)
+        }
     }
 
     override fun onListenerDisconnected() {
@@ -91,68 +99,80 @@ class BudgetNotificationListenerService : NotificationListenerService() {
         try { requestRebind(ComponentName(this,javaClass)) } catch (_: SecurityException) { }
     }
 
-    override fun onNotificationPosted(sbn: StatusBarNotification) = accept(sbn)
+    override fun onNotificationPosted(sbn: StatusBarNotification) {
+        if (sbn.packageName == "ru.nspk.mirpay" || sbn.packageName == "ru.sberbankmobile")
+            serviceScope.launch { process(sbn,recovered=false) }
+    }
 
-    private fun accept(sbn: StatusBarNotification) {
+    private suspend fun process(sbn: StatusBarNotification, recovered: Boolean) {
         val provider = when (sbn.packageName) {
             "ru.nspk.mirpay" -> "Mir Pay"
             "ru.sberbankmobile" -> "Сбер"
             else -> return
         }
         if (sbn.notification.flags and Notification.FLAG_GROUP_SUMMARY != 0) return
-        diagnostics.record(sbn)
-        serviceScope.launch {
-            serial.withLock {
-                fun report(result: String, recognized: Boolean = false) {
-                    val time = LocalTime.now().format(DateTimeFormatter.ofPattern("HH:mm:ss"))
-                    val editor = settings.edit().putString(provider,"$time · $result")
-                    if (recognized) editor.putString("last_$provider","$time · $result")
-                    editor.apply()
+        if (!recovered) {
+            diagnostics.record(sbn)
+            settings.edit().putLong("lastBankAt",sbn.postTime).apply()
+        }
+        serial.withLock {
+            fun report(result: String, recognized: Boolean = false) {
+                val time = LocalTime.now().format(DateTimeFormatter.ofPattern("HH:mm:ss"))
+                val editor = settings.edit().putString(provider,"$time · $result")
+                if (recognized) editor.putString("last_$provider","$time · $result")
+                editor.apply()
+            }
+            try {
+                val event = notificationParserManager.parsePayment(sbn.packageName,sbn.notification,sbn.postTime)
+                if (event == null) {
+                    prepareReminder(sbn,provider,false,recovered).invoke()
+                    report(reason(sbn.notification))
+                    return@withLock
                 }
-                try {
-                    val event = notificationParserManager.parsePayment(sbn.packageName,sbn.notification,sbn.postTime)
-                    try {
-                        handleReminder(sbn,provider,event != null)
-                    } catch (_: RuntimeException) {
-                        // A blocked notification channel must not interrupt payment processing.
+                val seen = getSharedPreferences("payment_events",MODE_PRIVATE)
+                val stamp = if (provider == "Mir Pay") event.timestamp else
+                    sbn.notification.`when`.takeIf { it > 0 } ?: sbn.postTime
+                val key = java.util.UUID.nameUUIDFromBytes(
+                    "${sbn.key}:$stamp:${event.amount}:${event.cardLast4}".toByteArray()).toString()
+                // Keep the old preferences read-only for upgrades from 1.9.
+                val legacy = seen.contains(key)
+                var manual = false
+                val (inserted,updatePrompt) = db.withTransaction {
+                    val ledger = db.inbox()
+                    ledger.pruneEvents(midnight(-7))
+                    val fresh = ledger.record(PaymentEvent(key,sbn.postTime)) != -1L
+                    if (fresh && !legacy) {
+                        manual = db.transactionDao().hasManual(event.amount,
+                            event.timestamp-180000,event.timestamp+180000)
+                        if (!manual) processIncomingNotification(event)
                     }
-                    if (event == null) {
-                        report(reason(sbn.notification))
-                        return@withLock
-                    }
-                    val seen = getSharedPreferences("payment_events",MODE_PRIVATE)
-                    val stamp = if (provider == "Mir Pay") event.timestamp else
-                        sbn.notification.`when`.takeIf { it > 0 } ?: sbn.postTime
-                    val key = java.util.UUID.nameUUIDFromBytes(
-                        "${sbn.key}:$stamp:${event.amount}:${event.cardLast4}".toByteArray()).toString()
-                    if (seen.contains(key)) {
-                        report("повтор уведомления",true)
-                        return@withLock
-                    }
-                    val manual = db.transactionDao().hasManual(event.amount,
-                        event.timestamp-180000,
-                        event.timestamp+180000)
-                    if (!manual) processIncomingNotification(event)
-                    val editor = seen.edit()
-                    seen.all.forEach { (k,v) -> if (v is Long && v < midnight(-2)) editor.remove(k) }
-                    editor.putLong(key,sbn.postTime).apply()
-                    refreshBudget()
-                    report(when {
-                        manual -> "совпала сумма ручной записи · пропущено"
-                        else -> "покупка распознана"
-                    },true)
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (_: Exception) {
-                    report("ошибка обработки")
+                    (fresh && !legacy) to prepareReminder(sbn,provider,true,recovered)
                 }
+                updatePrompt()
+                if (inserted) refreshBudget()
+                if (!inserted) {
+                    report("повтор уведомления",true)
+                    return@withLock
+                }
+                report(when {
+                    manual -> "совпала сумма ручной записи · пропущено"
+                    else -> "покупка распознана"
+                },true)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                report("ошибка обработки")
             }
         }
     }
 
     override fun onDestroy() {
         if (current === this) current = null
+        if (current == null) settings.edit().putBoolean("listenerLive",false).apply()
         serviceScope.cancel()
         super.onDestroy()
     }
 }
+
+internal fun recoverable(posted: Long, now: Long): Boolean =
+    posted > 0 && posted in (now - 86_400_000L)..now

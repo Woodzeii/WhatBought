@@ -39,13 +39,13 @@ internal fun mergeSignal(existing: InboxEntry?, incoming: InboxEntry): InboxEntr
     )
 }
 
-internal suspend fun Context.handleReminder(item: StatusBarNotification, source: String, parsed: Boolean) {
-    if (!parsed && !settings.getBoolean(REMINDERS,true)) return
+internal suspend fun Context.prepareReminder(item: StatusBarNotification, source: String, parsed: Boolean, recovered: Boolean = false): () -> Unit {
+    if (!parsed && !settings.getBoolean(REMINDERS,true)) return {}
     val manager = getSystemService(NotificationManager::class.java)
     val n = item.notification
     if (!parsed) {
-        if (n.flags and Notification.FLAG_ONGOING_EVENT != 0 || System.currentTimeMillis() - item.postTime > 120_000L) return
-        val data = n.extras ?: return
+        if (n.flags and Notification.FLAG_ONGOING_EVENT != 0 || item.postTime < settings.getLong("remindersSince",0L)) return {}
+        val data = n.extras ?: return {}
         val title = (data.getCharSequence(Notification.EXTRA_TITLE)
             ?: data.getCharSequence(Notification.EXTRA_TITLE_BIG))?.clean().orEmpty()
         val body = listOfNotNull(data.getCharSequence(Notification.EXTRA_TEXT),
@@ -54,7 +54,7 @@ internal suspend fun Context.handleReminder(item: StatusBarNotification, source:
             .map { it.clean() }.distinct().joinToString("\n")
         val label = runCatching { packageManager.getApplicationLabel(packageManager.getApplicationInfo(item.packageName,0)).toString() }
             .getOrDefault(if (source == "Сбер") "СберБанк" else source)
-        if (!possiblePurchase(title,body,label)) return
+        if (!possiblePurchase(title,body,label)) return {}
     }
     val stamp = n.`when`.takeIf { it > 0 } ?: item.postTime
     val token = UUID.nameUUIDFromBytes("${item.key}:$stamp".toByteArray()).toString()
@@ -67,9 +67,12 @@ internal suspend fun Context.handleReminder(item: StatusBarNotification, source:
         if (previous != next) dao.save(next)
         previous to next
     }
-    if (previous == null && !parsed && manager.areNotificationsEnabled()) {
-        showReminder(token,source,posted)
-    } else if (previous?.state == "OPEN" && next.state != "OPEN") dismissReminder(next.token)
+    // Android side effects must run only after the enclosing Room transaction commits.
+    return {
+        if (previous == null && !parsed && !recovered && manager.areNotificationsEnabled()) {
+            showReminder(token,source,posted)
+        } else if (previous?.state == "OPEN" && next.state != "OPEN") dismissReminder(next.token)
+    }
 }
 
 internal suspend fun Context.skipReminder(token: String) {
