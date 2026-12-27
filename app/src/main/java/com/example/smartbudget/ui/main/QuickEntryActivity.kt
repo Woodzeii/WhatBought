@@ -15,7 +15,7 @@ class QuickEntryActivity : ComponentActivity() {
         val provider = intent.getStringExtra("provider")
         setContent {
             SmartBudgetTheme {
-                ManualEntry(initialMode = mode, posted = posted, provider = provider) { finish() }
+                ManualEntry(initialMode = mode, posted = posted, provider = provider, prompt = intent.getStringExtra("prompt")) { finish() }
             }
         }
     }

@@ -12,7 +12,9 @@ import androidx.core.app.NotificationCompat
 import com.example.smartbudget.R
 import com.example.smartbudget.ui.main.QuickEntryActivity
 import java.util.UUID
-import kotlin.math.abs
+import com.example.smartbudget.data.local.InboxEntry
+import androidx.room.withTransaction
+import kotlinx.coroutines.*
 
 const val REMINDERS = "purchase_reminders"
 private const val PROMPT_ID = 24
@@ -28,46 +30,18 @@ internal fun possiblePurchase(title: String, body: String, appName: String): Boo
             body.contains("sensitive", true) || body.length == 48 /* observed HyperOS placeholder */)
 }
 
-internal class ReminderPairs {
-    private data class Signal(val key: String, val source: String, val time: Long, val parsed: Boolean)
-    private val pending = mutableListOf<Signal>()
-    private val seen = linkedMapOf<String, Boolean>()
-    private val pairedPrompt = mutableMapOf<String, String>()
-
-    // A readable payment supersedes a prompt. Each source can participate in a pair only once.
-    fun accept(key: String, source: String, time: Long, parsed: Boolean,
-               show: (String) -> Unit, cancel: (String) -> Unit) {
-        val prior = seen[key]
-        if (prior == true || (prior == false && !parsed)) return
-        seen[key] = parsed
-        if (seen.size > 256) {
-            val oldest = seen.keys.first()
-            seen.remove(oldest)
-            pairedPrompt.remove(oldest)
-        }
-        if (prior == false) {
-            cancel(pairedPrompt.remove(key) ?: key)
-            pending.removeAll { it.key == key }
-            return
-        }
-        pending.removeAll { time - it.time > WINDOW }
-        val other = pending.filter { it.source != source && abs(it.time - time) <= WINDOW }
-            .minByOrNull { abs(it.time - time) }
-        if (other != null) {
-            pending.remove(other)
-            if (parsed && !other.parsed) cancel(other.key)
-            if (!parsed && !other.parsed) pairedPrompt[key] = other.key
-            return
-        }
-        pending.add(Signal(key, source, time, parsed))
-        if (!parsed) show(key)
-    }
+internal fun mergeSignal(existing: InboxEntry?, incoming: InboxEntry): InboxEntry {
+    if (existing == null) return incoming
+    val known = incoming.token == existing.token || incoming.token == existing.partner
+    return existing.copy(
+        partner = if (known) existing.partner else incoming.token,
+        state = if (incoming.state == "PARSED" && existing.state == "OPEN") "PARSED" else existing.state
+    )
 }
 
-internal fun Context.handleReminder(pairs: ReminderPairs, item: StatusBarNotification, source: String, parsed: Boolean) {
-    if (!settings.getBoolean(REMINDERS,true)) return
+internal suspend fun Context.handleReminder(item: StatusBarNotification, source: String, parsed: Boolean) {
+    if (!parsed && !settings.getBoolean(REMINDERS,true)) return
     val manager = getSystemService(NotificationManager::class.java)
-    if (!manager.areNotificationsEnabled()) return
     val n = item.notification
     if (!parsed) {
         if (n.flags and Notification.FLAG_ONGOING_EVENT != 0 || System.currentTimeMillis() - item.postTime > 120_000L) return
@@ -84,8 +58,23 @@ internal fun Context.handleReminder(pairs: ReminderPairs, item: StatusBarNotific
     }
     val stamp = n.`when`.takeIf { it > 0 } ?: item.postTime
     val token = UUID.nameUUIDFromBytes("${item.key}:$stamp".toByteArray()).toString()
-    pairs.accept(token,source,item.postTime,parsed,
-        { showReminder(it,source,item.postTime) }, { manager.cancel(it,PROMPT_ID) })
+    val dao = db.inbox()
+    val posted = item.postTime
+    val (previous, next) = db.withTransaction {
+        dao.prune(midnight(-7))
+        val previous = dao.find(token) ?: dao.other(source,posted-WINDOW,posted+WINDOW,posted)
+        val next = mergeSignal(previous,InboxEntry(token,source,posted,state=if (parsed) "PARSED" else "OPEN"))
+        if (previous != next) dao.save(next)
+        previous to next
+    }
+    if (previous == null && !parsed && manager.areNotificationsEnabled()) {
+        showReminder(token,source,posted)
+    } else if (previous?.state == "OPEN" && next.state != "OPEN") dismissReminder(next.token)
+}
+
+internal suspend fun Context.skipReminder(token: String) {
+    db.inbox().finish(token,"SKIPPED")
+    dismissReminder(token)
 }
 
 private fun Context.showReminder(token: String, source: String, posted: Long) {
@@ -112,6 +101,12 @@ internal fun Context.dismissReminder(token: String) =
 
 class SkipReminder : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
-        intent.action?.let { context.dismissReminder(it) }
+        val token = intent.action ?: return
+        val pending = goAsync()
+        CoroutineScope(Dispatchers.IO).launch {
+            try { context.applicationContext.skipReminder(token) }
+            catch (_: Exception) { /* Leave the entry available for retry. */ }
+            finally { pending.finish() }
+        }
     }
 }

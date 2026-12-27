@@ -29,6 +29,7 @@ import java.util.UUID
 import kotlinx.coroutines.launch
 
 const val MANUAL_INCOME = "MANUAL_INCOME"
+private class AlreadyHandled : Exception()
 private class SimilarExpense(val signature: String) : Exception()
 
 fun manualAmount(value: String): Double? {
@@ -42,7 +43,7 @@ fun Context.incomes() = settings.getString("incomeNames",null)?.lines()?.filter 
 
 @Composable
 fun ManualEntry(edit: Transaction? = null, initialMode: String? = null,
-                posted: Long? = null, provider: String? = null, close: () -> Unit) {
+                posted: Long? = null, provider: String? = null, prompt: String? = null, close: () -> Unit) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     var income by rememberSaveable { mutableStateOf(edit?.sources == MANUAL_INCOME || initialMode == "income") }
@@ -166,8 +167,12 @@ fun ManualEntry(edit: Transaction? = null, initialMode: String? = null,
                             val raw = qr
                             val dao = ctx.db.transactionDao()
                             if (edit == null) {
+                                if (prompt != null && ctx.db.inbox().find(prompt)?.state != "OPEN")
+                                    throw AlreadyHandled()
                                 val items = raw?.let { ctx.receiptItems(id,it) }.orEmpty()
                                 ctx.db.withTransaction {
+                                    if (prompt != null && ctx.db.inbox().finish(prompt,"SAVED") != 1)
+                                        throw AlreadyHandled()
                                     if (!income) {
                                         val match = dao.similarExpense(sum,entry.timestamp-180000,entry.timestamp+180000)
                                         val signature = "$match:$sum:${entry.timestamp}"
@@ -186,6 +191,9 @@ fun ManualEntry(edit: Transaction? = null, initialMode: String? = null,
                                     category=entry.category,status=TransactionStatus.EDIT_PENDING))
                             }
                             ctx.refreshBudget()
+                            close()
+                        } catch (_: AlreadyHandled) {
+                            android.widget.Toast.makeText(ctx,"Событие уже обработано",android.widget.Toast.LENGTH_SHORT).show()
                             close()
                         } catch (e: SimilarExpense) {
                             confirmedMatch=e.signature

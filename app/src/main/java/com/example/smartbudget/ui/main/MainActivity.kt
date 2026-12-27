@@ -40,6 +40,8 @@ class MainActivity : ComponentActivity() {
     @Composable
     private fun Home() {
         val transactions by vm.transactions.collectAsStateWithLifecycle()
+        val inbox by remember { db.inbox().observe() }.collectAsStateWithLifecycle(initialValue = emptyList())
+        var showInbox by rememberSaveable { mutableStateOf(false) }
         val owners by remember { db.receiptItemDao().observeOwners() }
             .collectAsStateWithLifecycle(initialValue = emptyList())
         val linked = remember(owners) { owners.toSet() }
@@ -132,8 +134,8 @@ class MainActivity : ComponentActivity() {
                 Text("Уведомления",style=MaterialTheme.typography.titleLarge)
                 Row(verticalAlignment=androidx.compose.ui.Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
-                        Text("Напоминать о возможных покупках")
-                        Text("Если Сбер или Mir Pay скроет детали, предложим добавить чек или ввести расход вручную. Иногда это может быть другое событие.",style=MaterialTheme.typography.bodySmall)
+                        Text("Собирать возможные покупки")
+                        Text("Скрытые уведомления Сбера и Mir Pay попадают в «К разбору». Смахните напоминание, чтобы вернуться к нему позже.",style=MaterialTheme.typography.bodySmall)
                     }
                     Switch(checked=reminders,onCheckedChange={ value ->
                         reminders=value
@@ -187,6 +189,29 @@ class MainActivity : ComponentActivity() {
                         Text("Разрешить быстрые ответы")
                     }
 
+            }
+            if (inbox.isNotEmpty()) item {
+                OutlinedButton(onClick={ showInbox = !showInbox },modifier=Modifier.fillMaxWidth()) {
+                    Text("К разбору · ${inbox.size} " + if (showInbox) "▴" else "▾")
+                }
+                if (showInbox) Text("Возможные покупки. До подтверждения они не влияют на бюджет и не отправляются в таблицу.")
+            }
+            if (showInbox) items(inbox,key={ "pending-" + it.token }) { row ->
+                fun open(mode: String) {
+                    startActivity(Intent(this@MainActivity,QuickEntryActivity::class.java).setAction(mode)
+                        .putExtra("prompt",row.token).putExtra("posted",row.posted).putExtra("provider",row.source))
+                }
+                Card(Modifier.fillMaxWidth()) {
+                    Column(Modifier.padding(12.dp)) {
+                        val label = if (row.partner == null) row.source else "Сбер и Mir Pay"
+                        Text(label + " · " + android.text.format.DateFormat.format("dd.MM.yyyy HH:mm",Date(row.posted)))
+                        Row(Modifier.horizontalScroll(rememberScrollState())) {
+                            TextButton(onClick={ open("qr") }) { Text("QR-чек") }
+                            TextButton(onClick={ open("expense") }) { Text("Ввести") }
+                            TextButton(onClick={ scope.launch { skipReminder(row.token) } }) { Text("Пропустить") }
+                        }
+                    }
+                }
             }
             item {
                 Row(verticalAlignment=androidx.compose.ui.Alignment.CenterVertically) {

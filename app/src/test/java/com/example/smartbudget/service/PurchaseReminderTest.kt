@@ -4,12 +4,6 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class PurchaseReminderTest {
-    private val pairs = ReminderPairs()
-    private val shown = mutableListOf<String>()
-    private fun send(key: String, source: String, time: Long, parsed: Boolean = false) {
-        pairs.accept(key,source,time,parsed,{ shown.add(it) },{ shown.remove(it) })
-    }
-
     @Test fun onlyLikelyOrHiddenPayments() {
         assertTrue(possiblePurchase("СберБанк","Содержимое скрыто","СберБанк"))
         assertTrue(possiblePurchase("Mir Pay","а".repeat(48),"Mir Pay"))
@@ -20,32 +14,17 @@ class PurchaseReminderTest {
         assertFalse(possiblePurchase("Покупка отклонена","","СберБанк"))
     }
 
-    @Test fun pairsOnlyOnceAndIgnoresRepeat() {
-        send("a","bank",0)
-        send("a","bank",100)
-        send("b","wallet",500)
-        send("c","wallet",1000)
-        assertEquals(listOf("a","c"),shown)
-    }
-
-    @Test fun parsedPaymentWinsInEitherOrder() {
-        send("a","bank",0)
-        send("b","wallet",500,true)
-        send("c","bank",2000,true)
-        send("d","wallet",2100)
-        assertTrue(shown.isEmpty())
-    }
-
-    @Test fun parsedUpdateWithdrawsPairedPrompt() {
-        send("a","bank",0)
-        send("b","wallet",500)
-        send("b","wallet",500,true)
-        assertTrue(shown.isEmpty())
-    }
-
-    @Test fun separatePromptsOutsideWindow() {
-        send("a","bank",0)
-        send("b","wallet",46000)
-        assertEquals(listOf("a","b"),shown)
+    @Test fun durablePairDoesNotReopen() {
+        val bank = com.example.smartbudget.data.local.InboxEntry("a","bank",0)
+        val wallet = bank.copy(token="b",source="wallet",posted=500)
+        val pair = mergeSignal(bank,wallet)
+        assertEquals("b",pair.partner)
+        assertEquals(pair,mergeSignal(pair,wallet))
+        for (state in listOf("SAVED","SKIPPED","PARSED")) {
+            val closed = pair.copy(state=state)
+            assertEquals(closed,mergeSignal(closed,bank))
+        }
+        assertEquals("PARSED",mergeSignal(pair,wallet.copy(state="PARSED")).state)
+        assertEquals("PARSED",mergeSignal(wallet.copy(state="PARSED"),bank).state)
     }
 }
