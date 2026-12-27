@@ -133,52 +133,104 @@ class MainActivity : ComponentActivity() {
                 }) { Text("Удалить",color=MaterialTheme.colorScheme.error) } },
                 dismissButton={ TextButton(onClick={ deleting=null }) { Text("Отмена") } })
         }
-        BackHandler(enabled = config) { config = false }
+        var page by rememberSaveable { mutableStateOf<SettingsPage?>(null) }
+        var suggest by remember { mutableStateOf(settings.getBoolean(SUGGESTIONS,true)) }
+        fun back() {
+            if (page == null) config = false else page = null
+        }
+        BackHandler(enabled = config) { back() }
         if (config) {
-            Column(Modifier.fillMaxSize().systemBarsPadding().imePadding().verticalScroll(rememberScrollState()).padding(16.dp),verticalArrangement=Arrangement.spacedBy(12.dp)) {
-                TextButton(onClick = { config = false }) { Text("← К покупкам") }
-                Text("Уведомления",style=MaterialTheme.typography.titleLarge)
-                Row(verticalAlignment=androidx.compose.ui.Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f)) {
-                        Text("Собирать возможные покупки")
-                        Text("Скрытые уведомления Сбера и Mir Pay попадают в «К разбору». Смахните напоминание, чтобы вернуться к нему позже.",style=MaterialTheme.typography.bodySmall)
-                    }
-                    Switch(checked=reminders,onCheckedChange={ value ->
-                        reminders=value
-                        settings.edit().putBoolean(REMINDERS,value)
-                            .putLong("remindersSince",System.currentTimeMillis()).apply()
-                        if (!value) {
-                            val manager = getSystemService(NotificationManager::class.java)
-                            manager.activeNotifications.filter { it.notification.channelId == REMINDERS }
-                                .forEach { manager.cancel(it.tag,it.id) }
+            val current = page
+            val navigate: (SettingsPage) -> Unit = { page = it }
+            val monitoring = when {
+                !enabled -> "Нет доступа к уведомлениям"
+                !BudgetNotificationListenerService.connected -> "Служба отключена"
+                else -> "Служба подключена"
+            }
+            val scroll = key(current) { rememberScrollState() }
+            Column(Modifier.fillMaxSize().systemBarsPadding().imePadding().verticalScroll(scroll).padding(16.dp),
+                verticalArrangement=Arrangement.spacedBy(16.dp)) {
+                TextButton(onClick = { back() }) {
+                    Text(if (current == null) "← К покупкам" else "← Настройки")
+                }
+                Text(current?.title ?: "Настройки",style=MaterialTheme.typography.headlineMedium)
+                when (current) {
+                    null -> {
+                        SettingsGroup("Покупки") {
+                            SettingsLink(SettingsPage.ENTRY,
+                                if (suggest) "Подсказки из истории включены" else "Подсказки отключены",navigate)
+                            HorizontalDivider()
+                            SettingsLink(SettingsPage.RECEIPTS,when {
+                                settings.contains("receiptToken") -> "Ключ сохранён"
+                                settings.contains("proxy") -> "Настроен прокси"
+                                else -> "Подключить загрузку товаров"
+                            },navigate)
                         }
-                    })
+                        SettingsGroup("Автоматизация") {
+                            SettingsLink(SettingsPage.ALERTS,when {
+                                !allowed -> "Показ уведомлений отключён"
+                                reminders -> "Сбор возможных покупок включён"
+                                else -> "Сбор возможных покупок отключён"
+                            },navigate)
+                            HorizontalDivider()
+                            SettingsLink(SettingsPage.BACKGROUND,monitoring,navigate)
+                        }
+                        SettingsGroup("Синхронизация") {
+                            SettingsLink(SettingsPage.SHEETS,if (settings.contains("sheet"))
+                                state ?: "Таблица подключена" else "Подключить таблицу",navigate)
+                        }
+                    }
+                    SettingsPage.ENTRY -> {
+                        SettingsToggle("Подсказки из истории",
+                            "Показывать частые расходы и искать по описанию. Нажатие заполнит пустые поля суммы и категории.",suggest) {
+                            suggest=it
+                            settings.edit().putBoolean(SUGGESTIONS,it).apply()
+                        }
+                        HorizontalDivider()
+                        SettingsToggle("Быстрый ввод в шторке","Кнопки расхода, дохода и QR-чека.",quick) {
+                            quick=it
+                            settings.edit().putBoolean(QUICK,it).apply()
+                            showQuickActions()
+                        }
+                    }
+                    SettingsPage.ALERTS -> {
+                        SettingsToggle("Собирать возможные покупки",
+                            "Если детали скрыты, уведомления Сбера и Mir Pay попадают в «К разбору». Смахивание оставляет покупку в очереди.",reminders) { value ->
+                            reminders=value
+                            settings.edit().putBoolean(REMINDERS,value)
+                                .putLong("remindersSince",System.currentTimeMillis()).apply()
+                            if (!value) {
+                                val manager = getSystemService(NotificationManager::class.java)
+                                manager.activeNotifications.filter { it.notification.channelId == REMINDERS }
+                                    .forEach { manager.cancel(it.tag,it.id) }
+                            }
+                        }
+                        HorizontalDivider()
+                        Text("Системные разрешения",style=MaterialTheme.typography.titleMedium)
+                        Text(if (enabled) "Чтение разрешено" else "Нет доступа к уведомлениям")
+                        OutlinedButton(onClick={ startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)) }) {
+                            Text("Доступ к уведомлениям")
+                        }
+                        Text(if (allowed) "Показ разрешён" else "Показ отключён")
+                        OutlinedButton(onClick={ startActivity(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                            .putExtra(Settings.EXTRA_APP_PACKAGE,packageName)) }) { Text("Показ и каналы уведомлений") }
+                    }
+                    SettingsPage.BACKGROUND -> {
+                        FilledTonalButton(onClick={ startActivity(Intent(this@MainActivity, NotificationCheckActivity::class.java)) }) {
+                            Text("Проверить уведомления")
+                        }
+                        OutlinedCard(Modifier.fillMaxWidth()) {
+                            Text(diagnostics,Modifier.padding(16.dp),style=MaterialTheme.typography.bodyMedium)
+                        }
+                        Text("После переподключения проверяем уведомления за последние сутки, если они ещё в шторке. На Xiaomi проверьте фоновый автозапуск и ограничения батареи.")
+                        OutlinedButton(onClick={
+                            startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                android.net.Uri.parse("package:$packageName")))
+                        }) { Text("Настройки приложения и батареи") }
+                    }
+                    SettingsPage.SHEETS -> SheetsSettings()
+                    SettingsPage.RECEIPTS -> ReceiptSettings()
                 }
-                Row(verticalAlignment=androidx.compose.ui.Alignment.CenterVertically) {
-                    Text("Быстрый ввод в шторке",modifier=Modifier.weight(1f))
-                    Switch(checked=quick,onCheckedChange={
-                        quick=it
-                        settings.edit().putBoolean(QUICK,it).apply()
-                        showQuickActions()
-                    })
-                }
-                OutlinedButton(onClick={ startActivity(Intent(this@MainActivity, NotificationCheckActivity::class.java)) }) {
-                    Text("Проверить уведомления")
-                }
-                Text(diagnostics,style=MaterialTheme.typography.bodyMedium)
-                Text("После переподключения проверяем уведомления за последние сутки, если они ещё в шторке. На Xiaomi проверьте фоновый автозапуск и ограничения батареи.",
-                    style=MaterialTheme.typography.bodySmall)
-                TextButton(onClick={
-                    startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
-                        android.net.Uri.parse("package:$packageName")))
-                }) { Text("Настройки приложения и батареи") }
-                TextButton(onClick={ startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)) }) {
-                    Text("Доступ к уведомлениям")
-                }
-                TextButton(onClick={ startActivity(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
-                    .putExtra(Settings.EXTRA_APP_PACKAGE,packageName)) }) { Text("Показ и каналы уведомлений") }
-                HorizontalDivider()
-                Config()
             }
             return
         }
@@ -191,7 +243,8 @@ class MainActivity : ComponentActivity() {
                 Row {
                     TextButton(onClick = { config = !config }) { Text("Настройки") }
                     TextButton(onClick = {
-                        if (settings.contains("sheet")) schedule(this@MainActivity) else config = true
+                        if (settings.contains("sheet")) schedule(this@MainActivity)
+                        else { page = SettingsPage.SHEETS; config = true }
                     }) { Text("Синхронизировать") }
                 }
                 if (enabled && !BudgetNotificationListenerService.connected)
@@ -278,7 +331,7 @@ class MainActivity : ComponentActivity() {
     }
 
     @Composable
-    private fun Config() {
+    private fun SheetsSettings() {
         var sheet by rememberSaveable { mutableStateOf("") }
         var range by rememberSaveable { mutableStateOf("B28:B44") }
         var upgrading by rememberSaveable { mutableStateOf(false) }
@@ -287,8 +340,6 @@ class MainActivity : ComponentActivity() {
         var connected by remember { mutableStateOf(settings.getString("sheet",null)) }
         var busy by remember { mutableStateOf(false) }
         var note by remember { mutableStateOf("") }
-        var key by remember { mutableStateOf("") }
-        var hasKey by remember { mutableStateOf(settings.contains("receiptToken")) }
         val scope = rememberCoroutineScope()
         val client = remember { Identity.getAuthorizationClient(this) }
         fun finishAuth(token: String?) {
@@ -340,7 +391,6 @@ class MainActivity : ComponentActivity() {
                 note = "Не удалось войти. Проверьте Google Play и OAuth приложения"
             }
         }
-        Text("Google Таблицы",style = MaterialTheme.typography.titleLarge)
         if (connected != null) {
             Button(onClick = {
                 startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse("https://docs.google.com/spreadsheets/d/$connected/edit")))
@@ -379,8 +429,13 @@ class MainActivity : ComponentActivity() {
             }
         }
         if (note.isNotEmpty()) Text(note,color=MaterialTheme.colorScheme.primary)
-        HorizontalDivider()
-        Text("Чеки",style = MaterialTheme.typography.titleLarge)
+    }
+
+    @Composable
+    private fun ReceiptSettings() {
+        val scope = rememberCoroutineScope()
+        var key by remember { mutableStateOf("") }
+        var hasKey by remember { mutableStateOf(settings.contains("receiptToken")) }
         Text("QR и личный ключ передаются напрямую на proverkacheka.com. Ключ хранится на этом телефоне в зашифрованном виде.")
         if (hasKey) Text("Ключ сохранён")
         else if (settings.contains("proxy")) Text("Используется ранее настроенный прокси")
