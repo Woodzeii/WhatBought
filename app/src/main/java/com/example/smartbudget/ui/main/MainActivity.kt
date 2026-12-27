@@ -46,6 +46,7 @@ class MainActivity : ComponentActivity() {
         var config by rememberSaveable { mutableStateOf(false) }
         var enabled by remember { mutableStateOf(false) }
         var allowed by remember { mutableStateOf(false) }
+        var reminders by remember { mutableStateOf(settings.getBoolean(REMINDERS,true)) }
         var quick by remember { mutableStateOf(settings.getBoolean(QUICK,true)) }
         var diagnostics by remember { mutableStateOf("") }
         fun readStatus() {
@@ -122,6 +123,21 @@ class MainActivity : ComponentActivity() {
             Column(Modifier.fillMaxSize().systemBarsPadding().imePadding().verticalScroll(rememberScrollState()).padding(16.dp),verticalArrangement=Arrangement.spacedBy(12.dp)) {
                 TextButton(onClick = { config = false }) { Text("← К покупкам") }
                 Text("Уведомления",style=MaterialTheme.typography.titleLarge)
+                Row(verticalAlignment=androidx.compose.ui.Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("Напоминать о возможных покупках")
+                        Text("Если Сбер или Mir Pay скроет детали, предложим добавить чек или ввести расход вручную. Иногда это может быть другое событие.",style=MaterialTheme.typography.bodySmall)
+                    }
+                    Switch(checked=reminders,onCheckedChange={ value ->
+                        reminders=value
+                        settings.edit().putBoolean(REMINDERS,value).apply()
+                        if (!value) {
+                            val manager = getSystemService(NotificationManager::class.java)
+                            manager.activeNotifications.filter { it.notification.channelId == REMINDERS }
+                                .forEach { manager.cancel(it.tag,it.id) }
+                        }
+                    })
+                }
                 Row(verticalAlignment=androidx.compose.ui.Alignment.CenterVertically) {
                     Text("Быстрый ввод в шторке",modifier=Modifier.weight(1f))
                     Switch(checked=quick,onCheckedChange={

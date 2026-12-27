@@ -39,7 +39,8 @@ fun Context.incomes() = settings.getString("incomeNames",null)?.lines()?.filter 
     ?.takeIf { it.isNotEmpty() } ?: listOf("Зарплата","Стипендия","Подработка","Кешбэк","Подарки","Проценты","Прочие доходы")
 
 @Composable
-fun ManualEntry(edit: Transaction? = null, initialMode: String? = null, close: () -> Unit) {
+fun ManualEntry(edit: Transaction? = null, initialMode: String? = null,
+                posted: Long? = null, provider: String? = null, close: () -> Unit) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     var income by rememberSaveable { mutableStateOf(edit?.sources == MANUAL_INCOME || initialMode == "income") }
@@ -51,7 +52,7 @@ fun ManualEntry(edit: Transaction? = null, initialMode: String? = null, close: (
     var menu by remember { mutableStateOf(false) }
     var saving by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf("") }
-    var timestamp by rememberSaveable { mutableLongStateOf(edit?.timestamp ?: System.currentTimeMillis()) }
+    var timestamp by rememberSaveable { mutableLongStateOf(edit?.timestamp ?: posted ?: System.currentTimeMillis()) }
     val time = Instant.ofEpochMilli(timestamp).atZone(ZoneId.systemDefault())
     val id = edit?.uuid ?: rememberSaveable { UUID.randomUUID().toString() }
     val names = if (income) ctx.incomes() else ctx.categories()
@@ -95,10 +96,16 @@ fun ManualEntry(edit: Transaction? = null, initialMode: String? = null, close: (
     }
     AlertDialog(
         onDismissRequest = { if (!saving) close() },
-        title = { Text(if (edit == null) "Новая операция" else "Изменить операцию") },
+        title = { Text(if (posted != null) "Добавить покупку" else if (edit == null) "Новая операция" else "Изменить операцию") },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(8.dp)) {
-                Row(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+                if (posted != null) {
+                    Text(if (qr == null) "$provider · Расход" else "Чек отсканирован · Сумма и время из QR")
+                    OutlinedTextField(description,{ description=it.take(250) },singleLine=true,
+                        label={ Text(if (qr == null) "Что купили?" else "Описание (необязательно)") },placeholder={ Text("Например, продукты") })
+                    OutlinedTextField(amount,{ amount = it; error = "" },readOnly=qr!=null,singleLine=true,
+                        label={ Text("Сумма, ₽") },keyboardOptions=KeyboardOptions(keyboardType=KeyboardType.Decimal))
+                } else Row(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
                     listOf(false,true).forEach { kind ->
                         FilterChip(enabled = edit == null && !saving,selected = income == kind,onClick = {
                             if (kind != income) { income = kind; category = null; qr = null }
@@ -116,7 +123,7 @@ fun ManualEntry(edit: Transaction? = null, initialMode: String? = null, close: (
                         Text("Убрать чек и оставить сумму")
                     }
                 }
-                OutlinedTextField(amount,{ amount = it; error = "" },readOnly=qr!=null,singleLine=true,
+                if (posted == null) OutlinedTextField(amount,{ amount = it; error = "" },readOnly=qr!=null,singleLine=true,
                     label={ Text("Сумма, ₽") },keyboardOptions=KeyboardOptions(keyboardType=KeyboardType.Decimal))
                 Row {
                     TextButton(onClick = {
@@ -130,7 +137,7 @@ fun ManualEntry(edit: Transaction? = null, initialMode: String? = null, close: (
                         },time.hour,time.minute,true).show()
                     }) { Text(time.format(DateTimeFormatter.ofPattern("HH:mm"))) }
                 }
-                OutlinedTextField(description,{ description=it.take(250) },singleLine=true,
+                if (posted == null) OutlinedTextField(description,{ description=it.take(250) },singleLine=true,
                     label={ Text("Описание") },placeholder={ Text("Необязательно") })
                 if (error.isNotBlank()) Text(error,color=MaterialTheme.colorScheme.error)
             }
@@ -140,6 +147,7 @@ fun ManualEntry(edit: Transaction? = null, initialMode: String? = null, close: (
                 if (saving) return@Button
                 val sum = manualAmount(amount)
                 if (sum == null) error="Введите положительную сумму, например 125,50"
+                else if (posted != null && qr == null && description.isBlank()) error="Укажите, что купили"
                 else if (time.year !in 2020..2045) error="Выберите год с 2020 по 2045"
                 else {
                     saving=true
@@ -161,7 +169,7 @@ fun ManualEntry(edit: Transaction? = null, initialMode: String? = null, close: (
                             ctx.refreshBudget()
                             close()
                         } catch (e: ReceiptFailure) {
-                            error=e.reason + ". Можно убрать чек и сохранить только операцию."
+                            error=e.reason + if (posted != null) ". Уберите чек и укажите, что купили. Сумма сохранится в форме." else ". Можно убрать чек и сохранить только операцию."
                             saving=false
                         } catch (_: Exception) {
                             error=if (qr!=null) "Чек недоступен. Повторите или уберите чек для сохранения без товаров" else "Не удалось сохранить операцию"

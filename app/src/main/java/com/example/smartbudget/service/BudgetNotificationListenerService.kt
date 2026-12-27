@@ -62,6 +62,7 @@ class BudgetNotificationListenerService : NotificationListenerService() {
     @Inject lateinit var processIncomingNotification: ProcessIncomingNotificationUseCase
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val diagnostics = NotificationDiagnostics()
+    private val reminders = ReminderPairs()
     private val serial = Mutex()
     companion object {
         @Volatile private var current: BudgetNotificationListenerService? = null
@@ -111,6 +112,11 @@ class BudgetNotificationListenerService : NotificationListenerService() {
                 }
                 try {
                     val event = notificationParserManager.parsePayment(sbn.packageName,sbn.notification,sbn.postTime)
+                    try {
+                        handleReminder(reminders,sbn,provider,event != null)
+                    } catch (_: RuntimeException) {
+                        // A blocked notification channel must not interrupt payment processing.
+                    }
                     if (event == null) {
                         report(reason(sbn.notification))
                         return@withLock
