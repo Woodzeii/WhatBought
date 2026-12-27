@@ -20,11 +20,16 @@ const val REMINDERS = "purchase_reminders"
 private const val PROMPT_ID = 24
 private const val WINDOW = 45_000L
 
+private val nonPurchase = Regex(
+    """\b(?:(?:перевод|возврат|отмен|отклон|код|зачислен|отказ)[\p{L}\p{N}_]*|пароль|вход)\b""",
+    RegexOption.IGNORE_CASE
+)
+private val purchaseTitle = Regex("""^(?:оплата покупки|покупка)\b""", RegexOption.IGNORE_CASE)
+
 internal fun possiblePurchase(title: String, body: String, appName: String): Boolean {
-    val text = "$title $body"
     if (excluded.containsMatchIn(title) || body.lines().any { excluded.containsMatchIn(it.trim()) } ||
-        Regex("""(?i)\b(перевод\w*|возврат\w*|отмен\w*|отклон\w*|код\w*|пароль|вход|зачислен\w*|отказ\w*)\b""").containsMatchIn(text)) return false
-    if (Regex("""(?i)^(оплата покупки|покупка)\b""").containsMatchIn(title)) return true
+        nonPurchase.containsMatchIn("$title $body")) return false
+    if (purchaseTitle.containsMatchIn(title)) return true
     return title.equals(appName, true) && body.none { it.isDigit() } &&
         (body.isBlank() || body.contains("скрыт", true) || body.contains("конфиденциал", true) ||
             body.contains("sensitive", true) || body.length == 48 /* observed HyperOS placeholder */)

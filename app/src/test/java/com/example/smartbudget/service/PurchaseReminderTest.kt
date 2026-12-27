@@ -14,6 +14,12 @@ class PurchaseReminderTest {
         assertFalse(possiblePurchase("Покупка отклонена","","СберБанк"))
     }
 
+    @Test fun purchaseTitlesRespectRussianCaseAndPaymentStatus() {
+        assertTrue(possiblePurchase("ПОКУПКА", "", "Mir Pay"))
+        assertFalse(possiblePurchase("Оплата покупки", "Операция ОТКЛОНЕНА", "Mir Pay"))
+        assertFalse(possiblePurchase("Покупка", "Платёж отменён", "Mir Pay"))
+    }
+
     @Test fun recoveryIsLimitedToOneDay() {
         val now = 200_000_000L
         assertTrue(recoverable(now-86_400_000L,now))
