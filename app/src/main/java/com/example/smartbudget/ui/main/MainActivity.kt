@@ -40,6 +40,13 @@ class MainActivity : ComponentActivity() {
     @Composable
     private fun Home() {
         val transactions by vm.transactions.collectAsStateWithLifecycle()
+        val owners by remember { db.receiptItemDao().observeOwners() }
+            .collectAsStateWithLifecycle(initialValue = emptyList())
+        val linked = remember(owners) { owners.toSet() }
+        var withoutReceipt by rememberSaveable { mutableStateOf(false) }
+        val visible = if (withoutReceipt) transactions.filter {
+            it.sources != MANUAL_INCOME && it.uuid !in linked
+        } else transactions
         val scope = rememberCoroutineScope()
         var names by remember { mutableStateOf(categories()) }
         var state by remember { mutableStateOf(settings.getString("state", "Sheets не подключены")) }
@@ -181,13 +188,20 @@ class MainActivity : ComponentActivity() {
                     }
 
             }
-            item { Text(if (transactions.isEmpty()) "Операций пока нет" else "Последние операции", style = MaterialTheme.typography.titleLarge) }
-            items(transactions, key = { it.uuid }) { tx ->
+            item {
+                Row(verticalAlignment=androidx.compose.ui.Alignment.CenterVertically) {
+                    Text("Операции",Modifier.weight(1f),style=MaterialTheme.typography.titleLarge)
+                    FilterChip(selected=withoutReceipt,onClick={ withoutReceipt = !withoutReceipt },
+                        label={ Text("Без чека") })
+                }
+                if (visible.isEmpty()) Text(if (withoutReceipt) "Нет расходов без чека" else "Операций пока нет")
+            }
+            items(visible, key = { it.uuid }) { tx ->
                 var lines by remember { mutableStateOf(emptyList<com.example.smartbudget.data.local.entity.ReceiptItemEntity>()) }
                 val income = tx.sources == MANUAL_INCOME
                 var expanded by remember { mutableStateOf(false) }
                 val count = lines.size
-                LifecycleResumeEffect(tx.status) {
+                LifecycleResumeEffect(tx.status, tx.uuid in linked) {
                     val job = scope.launch { lines = db.receiptItemDao().getForTransaction(tx.uuid) }
                     onPauseOrDispose { job.cancel() }
                 }
@@ -208,7 +222,7 @@ class MainActivity : ComponentActivity() {
                         Row(Modifier.horizontalScroll(rememberScrollState())) {
                             if (!income && count == 0) TextButton(onClick = {
                                 startActivity(Intent(this@MainActivity, ScanActivity::class.java).putExtra("id", tx.uuid))
-                            }) { Text("Сканировать QR") } else if (!income) TextButton(onClick = { expanded = !expanded }) { Text(if (expanded) "Скрыть чек" else "Товары ($count)") }
+                            }) { Text("Прикрепить чек") } else if (!income) TextButton(onClick = { expanded = !expanded }) { Text(if (expanded) "Скрыть чек" else "Товары ($count)") }
                             if (tx.category == null || tx.status == TransactionStatus.SYNC_ERROR)
                                 (if (income) incomes() else names).forEach { name ->
                                     TextButton(onClick = { scope.launch {

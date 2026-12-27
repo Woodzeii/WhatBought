@@ -105,7 +105,7 @@ fun ManualEntry(edit: Transaction? = null, initialMode: String? = null,
                 if (posted != null) {
                     Text(if (qr == null) "$provider · Расход" else "Чек отсканирован · Сумма и время из QR")
                     OutlinedTextField(description,{ description=it.take(250) },singleLine=true,
-                        label={ Text(if (qr == null) "Что купили?" else "Описание (необязательно)") },placeholder={ Text("Например, продукты") })
+                        label={ Text(if (qr == null) "Что купили?" else "Описание (необязательно)") },placeholder={ Text("Можно заполнить позже") })
                     OutlinedTextField(amount,{ amount = it; error = "" },readOnly=qr!=null,singleLine=true,
                         label={ Text("Сумма, ₽") },keyboardOptions=KeyboardOptions(keyboardType=KeyboardType.Decimal))
                 } else Row(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
@@ -142,6 +142,10 @@ fun ManualEntry(edit: Transaction? = null, initialMode: String? = null,
                 }
                 if (posted == null) OutlinedTextField(description,{ description=it.take(250) },singleLine=true,
                     label={ Text("Описание") },placeholder={ Text("Необязательно") })
+                if (!income && edit == null && qr == null) {
+                    Text("Чек можно прикрепить позже в разделе «Операции» → «Без чека».",
+                        style=MaterialTheme.typography.bodySmall)
+                }
                 if (error.isNotBlank()) Text(error,color=MaterialTheme.colorScheme.error)
             }
         },
@@ -150,7 +154,6 @@ fun ManualEntry(edit: Transaction? = null, initialMode: String? = null,
                 if (saving) return@Button
                 val sum = manualAmount(amount)
                 if (sum == null) error="Введите положительную сумму, например 125,50"
-                else if (posted != null && qr == null && description.isBlank()) error="Укажите, что купили"
                 else if (time.year !in 2020..2045) error="Выберите год с 2020 по 2045"
                 else {
                     saving=true

@@ -8,6 +8,9 @@ import com.example.smartbudget.data.local.entity.ReceiptItemEntity
 
 @Dao
 interface ReceiptItemDao {
+    @Query("SELECT DISTINCT transactionUuid FROM receipt_items")
+    fun observeOwners(): kotlinx.coroutines.flow.Flow<List<String>>
+
     @Insert(onConflict = OnConflictStrategy.ABORT)
     suspend fun insertAll(items: List<ReceiptItemEntity>)
 

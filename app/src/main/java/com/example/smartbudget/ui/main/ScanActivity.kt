@@ -93,6 +93,7 @@ class ScanActivity : ComponentActivity() {
                 val raw = GmsBarcodeScanning.getClient(this@ScanActivity).startScan().await().rawValue!!
                 val cents = fiscalAmount(raw)
                 val tx = db.transactionDao().lookup(id)!!
+                if (db.receiptLinks().exists(receiptKey(raw))) throw DuplicateReceipt()
                 val changed = cents != (tx.amount * 100).roundToLong()
                 if (changed && !confirmPrice(tx.amount,cents/100.0)) return@launch finish()
                 message = "Чек недоступен. Повторите позже"
@@ -100,6 +101,7 @@ class ScanActivity : ComponentActivity() {
                 message = "Покупка изменилась или чек уже сохранён"
                 db.withTransaction {
                     val latest = db.transactionDao().lookup(id)!!
+                    require(latest.sources != MANUAL_INCOME)
                     require(latest.status != TransactionStatus.DELETE_PENDING && latest.amount == tx.amount)
                     require(db.receiptItemDao().getForTransaction(id).isEmpty())
                     claimReceipt(id,raw)
