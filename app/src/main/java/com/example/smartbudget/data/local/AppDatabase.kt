@@ -12,12 +12,14 @@ import com.example.smartbudget.data.local.entity.ReceiptItemEntity
 import com.example.smartbudget.data.local.entity.TransactionEntity
 
 @Database(
-    entities = [TransactionEntity::class, ReceiptItemEntity::class, CategoryEntity::class],
-    version = 1,
+    entities = [TransactionEntity::class, ReceiptItemEntity::class, CategoryEntity::class, ReceiptLink::class, InboxEntry::class, PaymentEvent::class],
+    version = 4,
     exportSchema = true
 )
 @TypeConverters(DatabaseConverters::class)
 abstract class AppDatabase : RoomDatabase() {
+    abstract fun receiptLinks(): ReceiptLinks
+    abstract fun inbox(): InboxDao
     abstract fun transactionDao(): TransactionDao
     abstract fun receiptItemDao(): ReceiptItemDao
     abstract fun categoryDao(): CategoryDao

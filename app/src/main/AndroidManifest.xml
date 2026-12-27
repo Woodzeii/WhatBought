@@ -17,6 +17,7 @@
                 <action android:name="android.intent.action.MY_PACKAGE_REPLACED"/>
             </intent-filter>
         </receiver>
+        <receiver android:name=".service.SkipReminder" android:exported="false"/>
         <receiver android:name=".service.PickReceiver" android:exported="false"/>
         <activity android:name=".ui.main.NotificationCheckActivity" android:exported="false"/>
         <activity android:name=".ui.main.ScanActivity" android:exported="false" android:theme="@android:style/Theme.Translucent.NoTitleBar"/>

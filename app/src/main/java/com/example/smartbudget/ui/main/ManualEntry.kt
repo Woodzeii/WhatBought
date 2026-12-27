@@ -29,6 +29,9 @@ import java.util.UUID
 import kotlinx.coroutines.launch
 
 const val MANUAL_INCOME = "MANUAL_INCOME"
+private class AlreadyHandled : Exception()
+private class SimilarExpense(val signature: String) : Exception()
+
 fun manualAmount(value: String): Double? {
     val normalized = value.trim().replace(" ","").replace("\u00a0","").replace(',','.')
     if (!normalized.matches(Regex("[0-9]{1,10}([.][0-9]{1,2})?"))) return null
@@ -39,7 +42,8 @@ fun Context.incomes() = settings.getString("incomeNames",null)?.lines()?.filter 
     ?.takeIf { it.isNotEmpty() } ?: listOf("Зарплата","Стипендия","Подработка","Кешбэк","Подарки","Проценты","Прочие доходы")
 
 @Composable
-fun ManualEntry(edit: Transaction? = null, initialMode: String? = null, close: () -> Unit) {
+fun ManualEntry(edit: Transaction? = null, initialMode: String? = null,
+                posted: Long? = null, provider: String? = null, prompt: String? = null, close: () -> Unit) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     var income by rememberSaveable { mutableStateOf(edit?.sources == MANUAL_INCOME || initialMode == "income") }
@@ -49,9 +53,10 @@ fun ManualEntry(edit: Transaction? = null, initialMode: String? = null, close: (
     var description by rememberSaveable { mutableStateOf(edit?.merchant.orEmpty()) }
     var category by rememberSaveable { mutableStateOf<String?>(edit?.category) }
     var menu by remember { mutableStateOf(false) }
+    var confirmedMatch by remember { mutableStateOf<String?>(null) }
     var saving by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf("") }
-    var timestamp by rememberSaveable { mutableLongStateOf(edit?.timestamp ?: System.currentTimeMillis()) }
+    var timestamp by rememberSaveable { mutableLongStateOf(edit?.timestamp ?: posted ?: System.currentTimeMillis()) }
     val time = Instant.ofEpochMilli(timestamp).atZone(ZoneId.systemDefault())
     val id = edit?.uuid ?: rememberSaveable { UUID.randomUUID().toString() }
     val names = if (income) ctx.incomes() else ctx.categories()
@@ -95,10 +100,16 @@ fun ManualEntry(edit: Transaction? = null, initialMode: String? = null, close: (
     }
     AlertDialog(
         onDismissRequest = { if (!saving) close() },
-        title = { Text(if (edit == null) "Новая операция" else "Изменить операцию") },
+        title = { Text(if (posted != null) "Добавить покупку" else if (edit == null) "Новая операция" else "Изменить операцию") },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(8.dp)) {
-                Row(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+                if (posted != null) {
+                    Text(if (qr == null) "$provider · Расход" else "Чек отсканирован · Сумма и время из QR")
+                    OutlinedTextField(description,{ description=it.take(250) },singleLine=true,
+                        label={ Text(if (qr == null) "Что купили?" else "Описание (необязательно)") },placeholder={ Text("Можно заполнить позже") })
+                    OutlinedTextField(amount,{ amount = it; error = "" },readOnly=qr!=null,singleLine=true,
+                        label={ Text("Сумма, ₽") },keyboardOptions=KeyboardOptions(keyboardType=KeyboardType.Decimal))
+                } else Row(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
                     listOf(false,true).forEach { kind ->
                         FilterChip(enabled = edit == null && !saving,selected = income == kind,onClick = {
                             if (kind != income) { income = kind; category = null; qr = null }
@@ -116,7 +127,7 @@ fun ManualEntry(edit: Transaction? = null, initialMode: String? = null, close: (
                         Text("Убрать чек и оставить сумму")
                     }
                 }
-                OutlinedTextField(amount,{ amount = it; error = "" },readOnly=qr!=null,singleLine=true,
+                if (posted == null) OutlinedTextField(amount,{ amount = it; error = "" },readOnly=qr!=null,singleLine=true,
                     label={ Text("Сумма, ₽") },keyboardOptions=KeyboardOptions(keyboardType=KeyboardType.Decimal))
                 Row {
                     TextButton(onClick = {
@@ -130,8 +141,12 @@ fun ManualEntry(edit: Transaction? = null, initialMode: String? = null, close: (
                         },time.hour,time.minute,true).show()
                     }) { Text(time.format(DateTimeFormatter.ofPattern("HH:mm"))) }
                 }
-                OutlinedTextField(description,{ description=it.take(250) },singleLine=true,
+                if (posted == null) OutlinedTextField(description,{ description=it.take(250) },singleLine=true,
                     label={ Text("Описание") },placeholder={ Text("Необязательно") })
+                if (!income && edit == null && qr == null) {
+                    Text("Чек можно прикрепить позже в разделе «Операции» → «Без чека».",
+                        style=MaterialTheme.typography.bodySmall)
+                }
                 if (error.isNotBlank()) Text(error,color=MaterialTheme.colorScheme.error)
             }
         },
@@ -149,9 +164,26 @@ fun ManualEntry(edit: Transaction? = null, initialMode: String? = null, close: (
                         status=TransactionStatus.CATEGORIZED_READY_TO_SYNC,notificationId=id.hashCode())
                     scope.launch {
                         try {
-                            val items = qr?.let { ctx.receiptItems(id,it) }.orEmpty()
+                            val raw = qr
                             val dao = ctx.db.transactionDao()
-                            if (edit == null) dao.saveTransactionWithReceiptItems(entry,items)
+                            if (edit == null) {
+                                if (prompt != null && ctx.db.inbox().find(prompt)?.state != "OPEN")
+                                    throw AlreadyHandled()
+                                val items = raw?.let { ctx.receiptItems(id,it) }.orEmpty()
+                                ctx.db.withTransaction {
+                                    if (prompt != null && ctx.db.inbox().finish(prompt,"SAVED") != 1)
+                                        throw AlreadyHandled()
+                                    if (!income) {
+                                        val match = dao.similarExpense(sum,entry.timestamp-180000,entry.timestamp+180000)
+                                        val signature = "$match:$sum:${entry.timestamp}"
+                                        if (match != null && confirmedMatch != signature) {
+                                            throw SimilarExpense(signature)
+                                        }
+                                    }
+                                    dao.saveTransactionWithReceiptItems(entry,items)
+                                    if (raw != null) ctx.claimReceipt(id,raw)
+                                }
+                            }
                             else ctx.db.withTransaction {
                                 val current = requireNotNull(dao.lookup(id))
                                 require(current.status != TransactionStatus.DELETE_PENDING)
@@ -160,8 +192,18 @@ fun ManualEntry(edit: Transaction? = null, initialMode: String? = null, close: (
                             }
                             ctx.refreshBudget()
                             close()
+                        } catch (_: AlreadyHandled) {
+                            android.widget.Toast.makeText(ctx,"Событие уже обработано",android.widget.Toast.LENGTH_SHORT).show()
+                            close()
+                        } catch (e: SimilarExpense) {
+                            confirmedMatch=e.signature
+                            error="Похожий расход уже есть за эти 3 минуты. Если это другая покупка, нажмите «Сохранить» ещё раз."
+                            saving=false
+                        } catch (_: DuplicateReceipt) {
+                            error="Этот чек уже прикреплён к покупке"
+                            saving=false
                         } catch (e: ReceiptFailure) {
-                            error=e.reason + ". Можно убрать чек и сохранить только операцию."
+                            error=e.reason + if (posted != null) ". Уберите чек и укажите, что купили. Сумма сохранится в форме." else ". Можно убрать чек и сохранить только операцию."
                             saving=false
                         } catch (_: Exception) {
                             error=if (qr!=null) "Чек недоступен. Повторите или уберите чек для сохранения без товаров" else "Не удалось сохранить операцию"

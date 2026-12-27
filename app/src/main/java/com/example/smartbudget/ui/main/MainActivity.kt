@@ -40,12 +40,22 @@ class MainActivity : ComponentActivity() {
     @Composable
     private fun Home() {
         val transactions by vm.transactions.collectAsStateWithLifecycle()
+        val inbox by remember { db.inbox().observe() }.collectAsStateWithLifecycle(initialValue = emptyList())
+        var showInbox by rememberSaveable { mutableStateOf(false) }
+        val owners by remember { db.receiptItemDao().observeOwners() }
+            .collectAsStateWithLifecycle(initialValue = emptyList())
+        val linked = remember(owners) { owners.toSet() }
+        var withoutReceipt by rememberSaveable { mutableStateOf(false) }
+        val visible = if (withoutReceipt) transactions.filter {
+            it.sources != MANUAL_INCOME && it.uuid !in linked
+        } else transactions
         val scope = rememberCoroutineScope()
         var names by remember { mutableStateOf(categories()) }
         var state by remember { mutableStateOf(settings.getString("state", "Sheets не подключены")) }
         var config by rememberSaveable { mutableStateOf(false) }
         var enabled by remember { mutableStateOf(false) }
         var allowed by remember { mutableStateOf(false) }
+        var reminders by remember { mutableStateOf(settings.getBoolean(REMINDERS,true)) }
         var quick by remember { mutableStateOf(settings.getBoolean(QUICK,true)) }
         var diagnostics by remember { mutableStateOf("") }
         fun readStatus() {
@@ -55,10 +65,16 @@ class MainActivity : ComponentActivity() {
             diagnostics = buildString {
                 append(if (active) "Чтение подключено" else "Нет подключения к уведомлениям")
                 if (!allowed) append(" · Показ отключён")
-                for (id in listOf("expenses",QUICK)) {
+                for (id in listOf("expenses",QUICK,REMINDERS)) {
                     val channel = manager.getNotificationChannel(id)
                     if (channel?.importance == NotificationManager.IMPORTANCE_NONE) append("\nОтключён канал «${channel.name}»")
                 }
+                fun time(key: String) = settings.getLong(key,0L).takeIf { it > 0 }?.let {
+                    android.text.format.DateFormat.format("dd.MM HH:mm",Date(it)).toString()
+                } ?: "нет данных"
+                append("\nПодключение · " + time("connectedAt"))
+                append("\nПоследнее банковское уведомление · " + time("lastBankAt"))
+                if (settings.getBoolean("recoveryFailed",false)) append("\nНе удалось проверить шторку при подключении")
                 for (name in listOf("Mir Pay","Сбер")) {
                     val last = settings.getString("last_$name",null)
                     val recent = settings.getString(name,"нет событий")
@@ -123,6 +139,22 @@ class MainActivity : ComponentActivity() {
                 TextButton(onClick = { config = false }) { Text("← К покупкам") }
                 Text("Уведомления",style=MaterialTheme.typography.titleLarge)
                 Row(verticalAlignment=androidx.compose.ui.Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("Собирать возможные покупки")
+                        Text("Скрытые уведомления Сбера и Mir Pay попадают в «К разбору». Смахните напоминание, чтобы вернуться к нему позже.",style=MaterialTheme.typography.bodySmall)
+                    }
+                    Switch(checked=reminders,onCheckedChange={ value ->
+                        reminders=value
+                        settings.edit().putBoolean(REMINDERS,value)
+                            .putLong("remindersSince",System.currentTimeMillis()).apply()
+                        if (!value) {
+                            val manager = getSystemService(NotificationManager::class.java)
+                            manager.activeNotifications.filter { it.notification.channelId == REMINDERS }
+                                .forEach { manager.cancel(it.tag,it.id) }
+                        }
+                    })
+                }
+                Row(verticalAlignment=androidx.compose.ui.Alignment.CenterVertically) {
                     Text("Быстрый ввод в шторке",modifier=Modifier.weight(1f))
                     Switch(checked=quick,onCheckedChange={
                         quick=it
@@ -134,6 +166,12 @@ class MainActivity : ComponentActivity() {
                     Text("Проверить уведомления")
                 }
                 Text(diagnostics,style=MaterialTheme.typography.bodyMedium)
+                Text("После переподключения проверяем уведомления за последние сутки, если они ещё в шторке. На Xiaomi проверьте фоновый автозапуск и ограничения батареи.",
+                    style=MaterialTheme.typography.bodySmall)
+                TextButton(onClick={
+                    startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                        android.net.Uri.parse("package:$packageName")))
+                }) { Text("Настройки приложения и батареи") }
                 TextButton(onClick={ startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)) }) {
                     Text("Доступ к уведомлениям")
                 }
@@ -156,6 +194,8 @@ class MainActivity : ComponentActivity() {
                         if (settings.contains("sheet")) schedule(this@MainActivity) else config = true
                     }) { Text("Синхронизировать") }
                 }
+                if (enabled && !BudgetNotificationListenerService.connected)
+                    Text("Служба не подключена. Покупки могут быть пропущены.",color=MaterialTheme.colorScheme.error)
                 if (!enabled) Button(onClick = { startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)) }) {
                     Text("Включить чтение уведомлений")
                 }
@@ -165,13 +205,43 @@ class MainActivity : ComponentActivity() {
                     }
 
             }
-            item { Text(if (transactions.isEmpty()) "Операций пока нет" else "Последние операции", style = MaterialTheme.typography.titleLarge) }
-            items(transactions, key = { it.uuid }) { tx ->
+            if (inbox.isNotEmpty()) item {
+                OutlinedButton(onClick={ showInbox = !showInbox },modifier=Modifier.fillMaxWidth()) {
+                    Text("К разбору · ${inbox.size} " + if (showInbox) "▴" else "▾")
+                }
+                if (showInbox) Text("Возможные покупки. До подтверждения они не влияют на бюджет и не отправляются в таблицу.")
+            }
+            if (showInbox) items(inbox,key={ "pending-" + it.token }) { row ->
+                fun open(mode: String) {
+                    startActivity(Intent(this@MainActivity,QuickEntryActivity::class.java).setAction(mode)
+                        .putExtra("prompt",row.token).putExtra("posted",row.posted).putExtra("provider",row.source))
+                }
+                Card(Modifier.fillMaxWidth()) {
+                    Column(Modifier.padding(12.dp)) {
+                        val label = if (row.partner == null) row.source else "Сбер и Mir Pay"
+                        Text(label + " · " + android.text.format.DateFormat.format("dd.MM.yyyy HH:mm",Date(row.posted)))
+                        Row(Modifier.horizontalScroll(rememberScrollState())) {
+                            TextButton(onClick={ open("qr") }) { Text("QR-чек") }
+                            TextButton(onClick={ open("expense") }) { Text("Ввести") }
+                            TextButton(onClick={ scope.launch { skipReminder(row.token) } }) { Text("Пропустить") }
+                        }
+                    }
+                }
+            }
+            item {
+                Row(verticalAlignment=androidx.compose.ui.Alignment.CenterVertically) {
+                    Text("Операции",Modifier.weight(1f),style=MaterialTheme.typography.titleLarge)
+                    FilterChip(selected=withoutReceipt,onClick={ withoutReceipt = !withoutReceipt },
+                        label={ Text("Без чека") })
+                }
+                if (visible.isEmpty()) Text(if (withoutReceipt) "Нет расходов без чека" else "Операций пока нет")
+            }
+            items(visible, key = { it.uuid }) { tx ->
                 var lines by remember { mutableStateOf(emptyList<com.example.smartbudget.data.local.entity.ReceiptItemEntity>()) }
                 val income = tx.sources == MANUAL_INCOME
                 var expanded by remember { mutableStateOf(false) }
                 val count = lines.size
-                LifecycleResumeEffect(tx.status) {
+                LifecycleResumeEffect(tx.status, tx.uuid in linked) {
                     val job = scope.launch { lines = db.receiptItemDao().getForTransaction(tx.uuid) }
                     onPauseOrDispose { job.cancel() }
                 }
@@ -192,7 +262,7 @@ class MainActivity : ComponentActivity() {
                         Row(Modifier.horizontalScroll(rememberScrollState())) {
                             if (!income && count == 0) TextButton(onClick = {
                                 startActivity(Intent(this@MainActivity, ScanActivity::class.java).putExtra("id", tx.uuid))
-                            }) { Text("Сканировать QR") } else if (!income) TextButton(onClick = { expanded = !expanded }) { Text(if (expanded) "Скрыть чек" else "Товары ($count)") }
+                            }) { Text("Прикрепить чек") } else if (!income) TextButton(onClick = { expanded = !expanded }) { Text(if (expanded) "Скрыть чек" else "Товары ($count)") }
                             if (tx.category == null || tx.status == TransactionStatus.SYNC_ERROR)
                                 (if (income) incomes() else names).forEach { name ->
                                     TextButton(onClick = { scope.launch {
