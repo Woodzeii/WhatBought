@@ -15,8 +15,8 @@ android {
         applicationId = "com.example.smartbudget"
         minSdk = 26
         targetSdk = 35
-        versionCode = 12
-        versionName = "1.10"
+        versionCode = 13
+        versionName = "1.11"
     }
 
     sourceSets.getByName("main").assets.srcDir(rootProject.file("template"))

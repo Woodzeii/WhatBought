@@ -11,8 +11,18 @@ import com.example.smartbudget.data.local.entity.TransactionEntity
 import com.example.smartbudget.domain.model.TransactionStatus
 import kotlinx.coroutines.flow.Flow
 
+data class ExpenseExample(val merchant: String, val amount: Double, val category: String?)
+
 @Dao
 interface TransactionDao {
+    @Query("""
+        SELECT merchant, amount, category FROM transactions
+        WHERE sources != 'MANUAL_INCOME' AND status != 'DELETE_PENDING'
+          AND amount > 0 AND merchant IS NOT NULL AND trim(merchant) != ''
+        ORDER BY timestamp DESC, createdAt DESC
+    """)
+    suspend fun expenseExamples(): List<ExpenseExample>
+
     @Query("SELECT uuid FROM transactions WHERE sources!='MANUAL_INCOME' AND status!='DELETE_PENDING' AND amount=:amount AND timestamp BETWEEN :start AND :end ORDER BY timestamp DESC LIMIT 1")
     suspend fun similarExpense(amount: Double,start: Long,end: Long): String?
 

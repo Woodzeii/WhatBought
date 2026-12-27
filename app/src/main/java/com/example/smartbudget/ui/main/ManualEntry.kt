@@ -5,6 +5,7 @@ import android.app.TimePickerDialog
 import android.content.Context
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.*
@@ -60,6 +61,16 @@ fun ManualEntry(edit: Transaction? = null, initialMode: String? = null,
     val time = Instant.ofEpochMilli(timestamp).atZone(ZoneId.systemDefault())
     val id = edit?.uuid ?: rememberSaveable { UUID.randomUUID().toString() }
     val names = if (income) ctx.incomes() else ctx.categories()
+    val suggest = edit == null && ctx.settings.getBoolean(SUGGESTIONS,true)
+    var index by remember { mutableStateOf(emptyList<Suggestion>()) }
+    var picked by rememberSaveable { mutableStateOf(false) }
+    LaunchedEffect(suggest,income,qr) {
+        if (suggest && !income && qr == null && index.isEmpty()) {
+            index = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                suggestionIndex(ctx.db.transactionDao().expenseExamples())
+            }
+        }
+    }
     fun scanReceipt() {
         keyboard?.hide()
         saving=true
@@ -105,17 +116,57 @@ fun ManualEntry(edit: Transaction? = null, initialMode: String? = null,
             Column(Modifier.verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(8.dp)) {
                 if (posted != null) {
                     Text(if (qr == null) "$provider · Расход" else "Чек отсканирован · Сумма и время из QR")
-                    OutlinedTextField(description,{ description=it.take(250) },singleLine=true,
-                        label={ Text(if (qr == null) "Что купили?" else "Описание (необязательно)") },placeholder={ Text("Можно заполнить позже") })
-                    OutlinedTextField(amount,{ amount = it; error = "" },readOnly=qr!=null,singleLine=true,
-                        label={ Text("Сумма, ₽") },keyboardOptions=KeyboardOptions(keyboardType=KeyboardType.Decimal))
                 } else Row(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
                     listOf(false,true).forEach { kind ->
                         FilterChip(enabled = edit == null && !saving,selected = income == kind,onClick = {
-                            if (kind != income) { income = kind; category = null; qr = null }
+                            if (kind != income) { income = kind; category = null; qr = null; picked=false }
                         },label = { Text(if (kind) "Доход" else "Расход") })
                     }
                 }
+                OutlinedTextField(description,{
+                    description=it.take(250)
+                    picked=false
+                    confirmedMatch=null
+                },singleLine=true,enabled=!saving,modifier=Modifier.fillMaxWidth(),
+                    label={ Text(if (income || edit != null || qr != null) "Описание" else "Что купили?") },
+                    placeholder={ Text("Необязательно") })
+                if (suggest && !income && qr == null && !picked && !saving) {
+                    val options = remember(index,description) { suggestions(index,description) }
+                    if (options.isNotEmpty()) {
+                        Text(if (description.isBlank()) "Часто и недавно" else "Из истории расходов",
+                            style=MaterialTheme.typography.labelMedium,color=MaterialTheme.colorScheme.primary)
+                        Row(Modifier.horizontalScroll(rememberScrollState()),
+                            horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+                            options.forEach { option ->
+                                val validCategory = names.firstOrNull { it.equals(option.category,true) }
+                                AssistChip(onClick={
+                                    description=option.merchant.trim().take(250)
+                                    if (amount.isBlank()) amount=option.price()
+                                    if (category == null) category=validCategory
+                                    confirmedMatch=null
+                                    error=""
+                                    picked=true
+                                    keyboard?.hide()
+                                },label={
+                                    Column(Modifier.widthIn(max=200.dp).padding(vertical=4.dp)) {
+                                        Text(option.merchant.trim(),maxLines=1,
+                                            overflow=androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                                        val details = listOfNotNull(
+                                            if (amount.isBlank()) option.price() + " ₽" else null,
+                                            validCategory.takeIf { category == null }
+                                        )
+                                        if (details.isNotEmpty()) Text(details.joinToString(" · "),
+                                            style=MaterialTheme.typography.bodySmall,maxLines=1,
+                                            overflow=androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                                    }
+                                })
+                            }
+                        }
+                    }
+                }
+                OutlinedTextField(amount,{ amount=it; error=""; confirmedMatch=null },
+                    readOnly=qr!=null,enabled=!saving,singleLine=true,modifier=Modifier.fillMaxWidth(),
+                    label={ Text("Сумма, ₽") },keyboardOptions=KeyboardOptions(keyboardType=KeyboardType.Decimal))
                 OutlinedButton(onClick={ keyboard?.hide(); menu=true },modifier=Modifier.fillMaxWidth()) {
                     Text(category ?: "Выбрать категорию ▾")
                 }
@@ -127,8 +178,6 @@ fun ManualEntry(edit: Transaction? = null, initialMode: String? = null,
                         Text("Убрать чек и оставить сумму")
                     }
                 }
-                if (posted == null) OutlinedTextField(amount,{ amount = it; error = "" },readOnly=qr!=null,singleLine=true,
-                    label={ Text("Сумма, ₽") },keyboardOptions=KeyboardOptions(keyboardType=KeyboardType.Decimal))
                 Row {
                     TextButton(onClick = {
                         DatePickerDialog(ctx,{ _,year,month,day ->
@@ -141,8 +190,6 @@ fun ManualEntry(edit: Transaction? = null, initialMode: String? = null,
                         },time.hour,time.minute,true).show()
                     }) { Text(time.format(DateTimeFormatter.ofPattern("HH:mm"))) }
                 }
-                if (posted == null) OutlinedTextField(description,{ description=it.take(250) },singleLine=true,
-                    label={ Text("Описание") },placeholder={ Text("Необязательно") })
                 if (!income && edit == null && qr == null) {
                     Text("Чек можно прикрепить позже в разделе «Операции» → «Без чека».",
                         style=MaterialTheme.typography.bodySmall)
